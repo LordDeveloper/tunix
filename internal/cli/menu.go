@@ -3,6 +3,7 @@ package cli
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -29,7 +30,7 @@ func (a *App) menu(ctx context.Context) error {
 		s.terminal = in
 	}
 	for ctx.Err() == nil {
-		choice, err := s.choose(ctx, "Main menu", []string{"Manage Tunnels", "Create Tunnel", "Update", "Exit"})
+		choice, err := s.choose(ctx, "Main menu", []string{"Manage Tunnels", "Create Tunnel", "Join tunnel", "Update", "Exit"})
 		if errors.Is(err, io.EOF) || errors.Is(err, context.Canceled) {
 			return nil
 		}
@@ -47,8 +48,12 @@ func (a *App) menu(ctx context.Context) error {
 			}
 		case 1:
 			var name string
-			name, err = s.prompt(ctx, "Tunnel name")
-			if err == nil && name != "" {
+			suggested := "tunnel-" + strings.ToLower(rand.Text()[:10])
+			name, err = s.prompt(ctx, "Tunnel name ["+suggested+"]")
+			if err == nil {
+				if name == "" {
+					name = suggested
+				}
 				var transport int
 				options := []string{"tcp", "tcpmux", "Back"}
 				transport, err = s.choose(ctx, "Transport", options)
@@ -61,6 +66,15 @@ func (a *App) menu(ctx context.Context) error {
 			}
 			s.result(ctx, err)
 		case 2:
+			link, err := s.promptJoinLink(ctx)
+			if errors.Is(err, io.EOF) || errors.Is(err, context.Canceled) {
+				return nil
+			}
+			if err == nil && link != "" {
+				err = a.Run(ctx, []string{"join", link})
+			}
+			s.result(ctx, err)
+		case 3:
 			err = a.Run(ctx, []string{"update"})
 			s.result(ctx, err)
 			if err == nil {
@@ -207,6 +221,19 @@ func (s screen) result(ctx context.Context, err error) {
 	if s.terminal != nil {
 		s.prompt(ctx, "Press Enter to continue")
 	}
+}
+
+func (s screen) promptJoinLink(ctx context.Context) (string, error) {
+	if s.terminal == nil || s.input.Buffered() > 0 {
+		return s.prompt(ctx, "Join link")
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	fmt.Fprint(s.app.out, "Join link: ")
+	data, err := term.ReadPassword(int(s.terminal.Fd()))
+	fmt.Fprintln(s.app.out)
+	return strings.TrimSpace(string(data)), err
 }
 
 func (s screen) prompt(ctx context.Context, label string) (string, error) {

@@ -41,7 +41,7 @@ Run the update with an account that can write to the executable's directory. It 
 
 ### Manage named tunnels
 
-Run `sudo tunix` to open the terminal menu. It displays the installed version and offers **Manage Tunnels**, **Create Tunnel**, and **Update**. Use the arrow keys and Enter to navigate. **Create Tunnel** prompts for the name and transport. **Edit tunnels** opens the selected configuration in `nano` and returns to the same menu when you exit with Ctrl+X. **View logs** shows the last 100 journal entries for the selected service. A numbered menu is available for plain terminals.
+Run `sudo tunix` to open the terminal menu. It displays the installed version and offers **Manage Tunnels**, **Create Tunnel**, **Join tunnel**, and **Update**. Use the arrow keys and Enter to navigate. **Create Tunnel** prompts for the name and transport. Press Enter at the name prompt to accept the random suggestion, or type a custom name. **Join tunnel** prompts for a join link and uses the same workflow as the join command. **Edit tunnels** opens the selected configuration in `nano` and returns to the same menu when you exit with Ctrl+X. **View logs** shows the last 100 journal entries for the selected service. A numbered menu is available for plain terminals.
 
 The same operations are available from the command line:
 

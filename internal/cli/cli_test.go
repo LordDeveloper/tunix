@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -32,12 +33,12 @@ func TestMenuAndTLS(t *testing.T) {
 		"journalctl": `printf 'journal for %s\n' "$6"`,
 	})
 	var stdout, stderr bytes.Buffer
-	app := New("test-build", strings.NewReader("2\neast\n2\n1\n1\n1\n2\n6\n7\n1\n3\n8\n2\n4\n"), &stdout, &stderr)
+	app := New("test-build", strings.NewReader("2\neast\n2\n1\n1\n1\n2\n6\n7\n1\n3\n8\n2\n5\n"), &stdout, &stderr)
 	app.store.Root = t.TempDir()
 	if err := app.Run(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"TUNIX test-build", "Manage Tunnels", "Create Tunnel", "Update", "Tunnel east created.", "Join link: tunix://", "Get join link", "TLS Certificates", "SHA-256:", "nano opened", "journal for", "tunnels/east/server.yaml"} {
+	for _, want := range []string{"TUNIX test-build", "Manage Tunnels", "Create Tunnel", "Join tunnel", "Update", "Tunnel east created.", "Join link: tunix://", "Get join link", "TLS Certificates", "SHA-256:", "nano opened", "journal for", "tunnels/east/server.yaml"} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Errorf("missing %q in %s", want, stdout.String())
 		}
@@ -182,4 +183,42 @@ func listen(t *testing.T) net.Listener {
 		t.Fatal(err)
 	}
 	return l
+}
+
+func TestMenuRandomNameAndJoin(t *testing.T) {
+	commands(t, map[string]string{"systemctl": `[ "$1" != is-active ]`})
+	var stdout, stderr bytes.Buffer
+	create := New("test-build", strings.NewReader("2\n\n1\n5\n"), &stdout, &stderr)
+	create.store.Root = t.TempDir()
+	if err := create.Run(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	names, err := create.store.List()
+	if err != nil || len(names) != 1 || !regexp.MustCompile(`^tunnel-[a-z2-7]{10}$`).MatchString(names[0]) {
+		t.Fatalf("generated name: %v %v", names, err)
+	}
+	if !strings.Contains(stdout.String(), "Tunnel name ["+names[0]+"]") {
+		t.Fatal("default name was not shown")
+	}
+	server, err := create.store.Open(names[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	link, err := server.JoinLink("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout.Reset()
+	client := New("test-build", strings.NewReader("3\n"+link+"\n5\n"), &stdout, &stderr)
+	client.store.Root = t.TempDir()
+	if err := client.Run(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if stderr.Len() != 0 || !strings.Contains(stdout.String(), "Tunnel client joined") || strings.Contains(stdout.String(), link) {
+		t.Fatalf("join output: %s %s", stdout.String(), stderr.String())
+	}
+	managed, err := client.store.Open(names[0])
+	if err != nil || !managed.Has("client") {
+		t.Fatalf("client was not saved: %v", err)
+	}
 }
