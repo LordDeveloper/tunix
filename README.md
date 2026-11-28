@@ -1,0 +1,162 @@
+# tunix
+
+Tunix forwards public TCP connections and UDP datagrams to services reachable from a single client. Run the server where public traffic arrives. Run the client where the destination services are reachable. The client initiates all carrier connections and gets its configuration from the join link.
+
+## Build and run
+
+Requires Go 1.25 or later.
+
+```sh
+go build -o tunix .
+go test ./...
+./tunix run -c ./server.yaml
+```
+
+On successful startup, stdout contains one `tunix://…` link. Transfer it privately to the client and run:
+
+```sh
+./tunix join '<link>'
+```
+
+Replace `<link>` with the entire link. It contains a bearer credential. Keep it out of shared logs, shell history and tickets. Where other users can inspect process arguments, use a dedicated account or host. Client reconnects use bounded backoff with jitter. The server allows one authenticated session. SIGINT and SIGTERM stop either process.
+
+### Dedicated TCP connections over WSS
+
+Replace `tunnel.example.com` with the public hostname or IP. The example uses an automatically generated certificate pinned by the join link.
+
+```yaml
+listen: "0.0.0.0:443"
+advertise: "tunnel.example.com:443"
+transport: tcp
+state_dir: "./tunix-state"
+
+carrier:
+  type: wss
+  path: "/tunix"
+  certificate: auto
+
+forwarders:
+  - "tcp://15400=15041?pp=1"
+  - "udp://10295"
+  - "udp://1010=1011"
+  - "tcp://500"
+```
+
+### Multiplexed TCP streams over direct TLS
+
+```yaml
+listen: "0.0.0.0:4443"
+advertise: "tunnel.example.com:4443"
+transport: tcpmux
+state_dir: "./tunix-state"
+
+carrier:
+  type: tls
+  certificate: auto
+
+forwarders:
+  - "tcp://15400=15041?pp=1"
+  - "udp://10295"
+  - "udp://1010=1011"
+  - "tcp://500"
+```
+
+The forwarding sockets bind to the host portion of `listen`. Open the carrier and forwarding ports for the relevant protocols. Binding ports below 1024 may require privileges such as Linux `CAP_NET_BIND_SERVICE`.
+
+### Forwarder syntax
+
+Use `tcp://PUBLIC[=DESTINATION][?pp=0|1]` or `udp://PUBLIC[=DESTINATION]`. A bare destination port uses `127.0.0.1` on the client. Omit the destination to use the same port on that address. To use another host, specify a full endpoint such as `tcp://15400=10.0.0.20:15041?pp=1` or `tcp://15400=[2001:db8::20]:15041`. Use brackets for IPv6. TCP and UDP can share a numeric port.
+
+`pp=1` places one PROXY protocol v2 header before the original TCP payload with the source and destination of the public-side connection. The backend application must support PROXY v2 on that listener. The default is `pp=0`. Half-close works in both directions across both carriers.
+
+### Settings
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `listen` | Required | Local carrier host and port. Wildcards are allowed. |
+| `advertise` | Required | Client-reachable host and port. Wildcards are rejected. |
+| `transport` | Required | `tcp` or `tcpmux`. |
+| `state_dir` | `./tunix-state` | Private identity directory, relative to the working directory if needed. |
+| `carrier.type` | Required | `tls` or `wss`, both using TLS 1.3. |
+| `carrier.path` | `/tunix` for WSS | Exact WebSocket upgrade path. Leave absent for TLS. |
+| `carrier.certificate` | `auto` | `auto` pins the generated certificate. `public` uses system trust on the client. |
+| `carrier.cert_file` | Required for `public` | PEM leaf certificate and any required intermediate certificates. |
+| `carrier.key_file` | Required for `public` | PEM private key. |
+| `forwarders` | Required | List of 1–256 TCP or UDP forwarding strings. |
+| `handshake_timeout` | `10s` | Server carrier authentication and session setup budget. The client starts with a 10-second connection budget before receiving server settings. |
+| `pair_timeout` | `10s` | Time allowed to pair an inbound flow or complete a stream handshake. |
+| `dial_timeout` | `5s` | Backend dial budget, subject to any earlier flow deadline. |
+| `write_timeout` | `15s` | Budget for a carrier or backend write. |
+| `keepalive` | `10s` | Control heartbeat interval. A control read times out after three intervals. |
+| `udp_idle` | `60s` | Idle expiry for a UDP association. |
+| `max_flows` | `1024` | Concurrent pending and active TCP flows per session. Range is 1–8192. |
+| `max_udp_associations` | `1024` | UDP associations per side per session. Range is 1–8192. |
+
+Durations use Go units such as `250ms`, `15s`, and `1m`. Configuration rejects unknown keys and duplicate listeners. All listeners must bind successfully before the link is emitted.
+
+### WSS on port 443 with a publicly trusted certificate
+
+Use the first server example with these carrier settings. Point the advertised hostname at the public endpoint and use a certificate with that name in its SANs.
+
+```yaml
+listen: "0.0.0.0:443"
+advertise: "tunnel.example.com:443"
+transport: tcp
+state_dir: "./tunix-state"
+carrier:
+  type: wss
+  path: "/tunix"
+  certificate: public
+  cert_file: "/etc/letsencrypt/live/tunnel.example.com/fullchain.pem"
+  key_file: "/etc/letsencrypt/live/tunnel.example.com/privkey.pem"
+forwarders:
+  - "tcp://15400=15041?pp=1"
+  - "udp://10295"
+  - "udp://1010=1011"
+  - "tcp://500"
+```
+
+Ordinary HTTPS requests receive a small `200 OK` text response. WSS carries binary WebSocket traffic over HTTPS and can be useful on routes where ordinary HTTPS is reachable and custom TLS protocols are unreliable. Reachability through restrictive networks, including the GFW, varies.
+
+For a TLS-terminating reverse proxy, keep `advertise` at the public address, set tunix's `listen` to an origin port such as `0.0.0.0:8443`, and protect that origin carrier port with a firewall. Forward the HTTPS traffic and preserve the HTTP/1.1 WebSocket upgrade on the exact path. Forwarded application ports continue to terminate at tunix. For example, inside an nginx HTTPS server configured with the public certificate:
+
+```nginx
+location = /tunix {
+    proxy_pass https://127.0.0.1:8443;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_ssl_server_name on;
+    proxy_ssl_name tunnel.example.com;
+    proxy_ssl_verify on;
+    proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+    proxy_read_timeout 1h;
+    proxy_send_timeout 1h;
+}
+```
+
+This example assumes tunix also serves a certificate trusted by nginx for `tunnel.example.com`. Choose proxy idle timeouts for the longest expected idle data connection. The join client's hostname and certificate checks apply to the certificate presented **by the public proxy**. With `auto`, the public endpoint must present the exact pinned leaf, so use TLS passthrough if the proxy cannot serve that identity. For direct TLS, use `carrier.type: tls` and omit the path. An HTTP reverse proxy cannot forward the direct TLS protocol as an HTTP route.
+
+### Identity and rotation
+
+The server creates `join.key` and, in auto mode, `identity.pem` in the private state directory. The latter contains the generated leaf and private key. The join link carries the fingerprint and 256-bit credential. In auto mode, the client verifies the exact SHA-256 leaf fingerprint and certificate validity period before sending its credential. In public mode, it verifies the certificate chain and advertised hostname with system trust.
+
+- To revoke a link, stop the server, remove `join.key` from its state directory, restart, and distribute the new link privately.
+- To rotate an automatic certificate, stop the server, remove `identity.pem`, restart, and distribute the link with the new fingerprint. Automatic certificates expire after approximately one year.
+- To renew a publicly trusted certificate, update the PEM files on the endpoint and restart or reload the component serving them. A renewal for the same advertised hostname does not require a new link unless the join credential or endpoint settings change.
+
+### Transport and diagnostics
+
+In `tcp` mode, each forwarded TCP flow gets its own authenticated reverse connection. A new handshake adds setup latency, and loss on one data connection doesn't block the others. In `tcpmux` mode, yamux opens a logical stream for each flow on a shared authenticated connection. This avoids per-flow TLS and WSS handshakes. TCP retransmissions on the shared carrier can delay multiple streams. Both modes use a separate control connection. UDP uses a separate data connection in `tcp` and a dedicated stream in `tcpmux`.
+
+UDP reply routing uses the forwarder and the original sender address and port. The backend sees traffic from the client machine's local UDP socket. This application-level relay does not preserve the original source tuple for transparent IPsec or L2TP gateway operation. UDP can be delayed by TCP retransmissions, and capacity or expiry can drop datagrams. Payloads up to 65,507 bytes are supported. Tunix does not create TUN devices or route IP traffic. When no client is online, TCP is closed promptly and UDP is counted and discarded.
+
+Startup logs on stderr identify `transport`, `carrier`, `certificate_mode` and each forwarding mapping. Session transitions, retry events and cumulative counters are also logged on stderr. Set `TUNIX_LOG_LEVEL=debug` for per-flow pairing and backend dial latencies, slow writes of at least 50 ms, rejected authentication and Linux physical carrier TCP statistics, when the underlying socket is available. TCP RTT is reported in microseconds, and retransmissions are the kernel counter delta across the carrier's lifetime. The delta does not measure a packet loss percentage. The default log level emits periodic aggregate counters every 30 seconds. Queue and UDP association limits bound work even while a carrier is backpressured.
+
+### Loopback load test
+
+```sh
+TUNIX_LOAD=1 go test -count=1 -run '^TestLoad$' -v -timeout 120s
+```
+
+The test compares unencrypted direct TCP forwarding with both tunix transports over pinned TLS. Each of three trials per mode runs four simultaneous bulk upload streams and 16 workers that repeatedly open a TCP connection, send 64 bytes, half-close, and validate the reply. It measures bytes reaching the bulk backends during a three-second window and nearest-rank request latency percentiles. Each trial then sends 1,000 numbered UDP probes at roughly 1,000/s and counts unique replies separately. The baseline UDP probes contact the UDP backend directly. See [LOAD-RESULTS.md](LOAD-RESULTS.md) for the measured results and limitations.

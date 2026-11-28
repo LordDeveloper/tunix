@@ -1,0 +1,488 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func freePort(t testing.TB) string {
+	t.Helper()
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	return fmt.Sprint(l.Addr().(*net.TCPAddr).Port)
+}
+func fixture(t testing.TB, transport, carrier string, mappings ...string) Settings {
+	t.Helper()
+	p := freePort(t)
+	raw := fmt.Sprintf("listen: 127.0.0.1:%s\nadvertise: 127.0.0.1:%s\ntransport: %s\nstate_dir: %q\ncarrier:\n  type: %s\nkeepalive: 100ms\nudp_idle: 300ms\nforwarders:\n", p, p, transport, t.TempDir()+"/state", carrier)
+	for _, entry := range mappings {
+		raw += fmt.Sprintf("  - %q\n", entry)
+	}
+	cfg, err := parseConfig(strings.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
+func TestConfig(t *testing.T) {
+	cases := map[string]Rule{
+		"tcp://15400=15041?pp=1":           {"tcp", "15400", "127.0.0.1:15041", true},
+		"udp://10295":                      {"udp", "10295", "127.0.0.1:10295", false},
+		"udp://1010=1011":                  {"udp", "1010", "127.0.0.1:1011", false},
+		"tcp://500":                        {"tcp", "500", "127.0.0.1:500", false},
+		"tcp://500=[::1]:501?pp=0":         {"tcp", "500", "[::1]:501", false},
+		"tcp://15400=10.0.0.20:15041?pp=1": {"tcp", "15400", "10.0.0.20:15041", true},
+	}
+	for input, want := range cases {
+		got, err := parseRule(input)
+		if err != nil || got != want {
+			t.Errorf("%s: got %+v, %v", input, got, err)
+		}
+	}
+	for _, input := range []string{"tcp://0", "tcp://65536", "udp://4?pp=1", "tcp://4?pp=1&pp=0", "tcp://4?other=1", "tcp://4=::1:5", "tcp://4=", "tcp://4=bad..host:5", "tcp://4?", "http://4"} {
+		if _, err := parseRule(input); err == nil {
+			t.Errorf("accepted %s", input)
+		}
+	}
+	raw := "listen: 0.0.0.0:4443\nadvertise: example.com:443\ntransport: tcpmux\ncarrier:\n  type: wss\nforwarders: [tcp://500, udp://500]\n"
+	cfg, err := parseConfig(strings.NewReader(raw))
+	if err != nil || cfg.Carrier.Path != "/tunix" || cfg.UDPIdle != time.Minute {
+		t.Fatalf("unexpected config: %+v, %v", cfg, err)
+	}
+	for _, bad := range []string{raw + "bogus: true\n", raw + "---\nfoo: bar\n", strings.Replace(raw, "example.com", "0.0.0.0", 1), strings.Replace(raw, "udp://500", "tcp://0500", 1), strings.Replace(raw, "  type: wss", "  type: wss\n  unknown: 1", 1), strings.Replace(raw, "tcpmux", "quic", 1), strings.Replace(raw, "type: wss", "type: https", 1)} {
+		if _, err := parseConfig(strings.NewReader(bad)); err == nil {
+			t.Errorf("accepted config %q", bad)
+		}
+	}
+}
+
+func startFixture(t testing.TB, cfg Settings) *server {
+	t.Helper()
+	srv, err := bindServer(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	srv.start(ctx)
+	t.Cleanup(func() { cancel(); waitDone(t, srv.stop) })
+	return srv
+}
+func waitDone(t testing.TB, stop func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() { defer close(done); stop() }()
+	select {
+	case <-done:
+	case <-time.After(6 * time.Second):
+		t.Fatal("cleanup timed out")
+	}
+}
+func eventually(t testing.TB, valid func() bool) {
+	t.Helper()
+	until := time.Now().Add(5 * time.Second)
+	for !valid() {
+		if time.Now().After(until) {
+			t.Fatal("condition timed out")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+func startClient(t testing.TB, srv *server) (context.CancelFunc, <-chan error) {
+	t.Helper()
+	j, err := decodeJoin(srv.join.link())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { var d diagnostics; _, err := clientSession(ctx, j, &d); done <- err; close(done) }()
+	t.Cleanup(func() { cancel(); waitDone(t, func() { <-done }) })
+	eventually(t, func() bool { return srv.active() != nil })
+	return cancel, done
+}
+
+func tcpBackend(t testing.TB, fn func(*net.TCPConn)) string {
+	t.Helper()
+	l, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for {
+			c, err := l.AcceptTCP()
+			if err != nil {
+				return
+			}
+			wg.Go(func() { defer c.Close(); c.SetDeadline(time.Now().Add(15 * time.Second)); fn(c) })
+		}
+	})
+	t.Cleanup(func() { l.Close(); waitDone(t, wg.Wait) })
+	return l.Addr().String()
+}
+func udpBackend(t testing.TB, label byte) string {
+	t.Helper()
+	c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		var b [65508]byte
+		b[0] = label
+		for {
+			n, a, err := c.ReadFromUDP(b[1:])
+			if err != nil {
+				return
+			}
+			c.WriteToUDP(b[:n+1], a)
+		}
+	}()
+	t.Cleanup(func() { c.Close(); <-done })
+	return c.LocalAddr().String()
+}
+
+func TestTransportMatrix(t *testing.T) {
+	for _, transport := range []string{"tcp", "tcpmux"} {
+		for _, carrier := range []string{"tls", "wss"} {
+			t.Run(transport+"/"+carrier, func(t *testing.T) {
+				echo := tcpBackend(t, func(c *net.TCPConn) {
+					b, err := io.ReadAll(c)
+					if err == nil {
+						c.Write(b)
+					}
+				})
+				proxy := tcpBackend(t, func(c *net.TCPConn) {
+					b, err := io.ReadAll(c)
+					if err == nil {
+						c.Write(b)
+					}
+				})
+				udp1, udp2 := udpBackend(t, 'A'), udpBackend(t, 'B')
+				ep, pp, up := freePort(t), freePort(t), freePort(t)
+				cfg := fixture(t, transport, carrier, "tcp://"+ep+"="+echo, "tcp://"+pp+"="+proxy+"?pp=1", "udp://"+ep+"="+udp1, "udp://"+up+"="+udp2)
+				srv := startFixture(t, cfg)
+				// Forwarding fails promptly before authentication.
+				offline, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", ep), time.Second)
+				if err != nil {
+					t.Fatal(err)
+				}
+				offline.SetReadDeadline(time.Now().Add(time.Second))
+				_, err = offline.Read(make([]byte, 1))
+				offline.Close()
+				if err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+					t.Fatalf("offline TCP: %v", err)
+				}
+				if carrier == "wss" {
+					client := &http.Client{Transport: &http.Transport{TLSClientConfig: srv.join.tlsConfig()}, Timeout: time.Second}
+					resp, err := client.Get("https://" + cfg.Advertise + "/")
+					if err != nil {
+						t.Fatal(err)
+					}
+					body, _ := io.ReadAll(resp.Body)
+					resp.Body.Close()
+					client.CloseIdleConnections()
+					if resp.StatusCode != http.StatusOK || string(body) != "OK\n" {
+						t.Fatalf("HTTPS response %d %q", resp.StatusCode, body)
+					}
+				}
+				bad := srv.join
+				bad.Key = randomBytes(32)
+				if c, _, err := newCarrierDialer(bad).connect(context.Background(), time.Second, Packet{Kind: "control"}); !errors.Is(err, errDenied) {
+					if c != nil {
+						c.Close()
+					}
+					t.Fatalf("wrong key: %v", err)
+				}
+				bad = srv.join
+				bad.Pin = randomBytes(32)
+				if c, _, err := newCarrierDialer(bad).connect(context.Background(), time.Second, Packet{Kind: "control"}); err == nil {
+					c.Close()
+					t.Fatal("accepted wrong certificate pin")
+				}
+				cancel, done := startClient(t, srv)
+				if c, _, err := newCarrierDialer(srv.join).connect(context.Background(), time.Second, Packet{Kind: "control"}); !errors.Is(err, errBusy) {
+					if c != nil {
+						c.Close()
+					}
+					t.Fatalf("second session: %v", err)
+				}
+				var flows sync.WaitGroup
+				for n := range 32 {
+					flows.Go(func() {
+						payload := bytes.Repeat([]byte{byte(n), 3, 5, 7}, 8193)
+						got, _, err := request(ep, payload)
+						if err != nil || !bytes.Equal(got, payload) {
+							t.Errorf("flow %d: size %d, %v", n, len(got), err)
+						}
+					})
+				}
+				flows.Wait()
+				payload := []byte("original payload")
+				got, source, err := request(pp, payload)
+				sig := []byte{13, 10, 13, 10, 0, 13, 10, 'Q', 'U', 'I', 'T', 10, 0x21, 0x11, 0, 12, 127, 0, 0, 1, 127, 0, 0, 1}
+				if err != nil || len(got) != 28+len(payload) || !bytes.Equal(got[:24], sig) || int(binary.BigEndian.Uint16(got[24:])) != source || !bytes.Equal(got[28:], payload) {
+					t.Fatalf("PROXY payload %x: %v", got, err)
+				}
+				var clients []*net.UDPConn
+				for range 2 {
+					c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer c.Close()
+					clients = append(clients, c)
+				}
+				rules := []string{ep, up}
+				for i, c := range clients {
+					for j, port := range rules {
+						dst, err := net.ResolveUDPAddr("udp4", net.JoinHostPort("127.0.0.1", port))
+						if err != nil {
+							t.Fatal(err)
+						}
+						if _, err = c.WriteToUDP([]byte{byte(i), byte(j)}, dst); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				for i, c := range clients {
+					seen := map[byte]bool{}
+					for range 2 {
+						var b [16]byte
+						c.SetReadDeadline(time.Now().Add(3 * time.Second))
+						n, addr, err := c.ReadFromUDP(b[:])
+						if err != nil || n != 3 || b[1] != byte(i) || b[2] > 1 || seen[b[2]] || b[0] != 'A'+b[2] || fmt.Sprint(addr.Port) != rules[b[2]] {
+							t.Fatalf("UDP reply: %v %v %v", b, addr, err)
+						}
+						seen[b[2]] = true
+					}
+				}
+				eventually(t, func() bool { return srv.stats.associations.Load() == 0 && srv.stats.udpTimeout.Load() >= 4 })
+				cancel()
+				waitDone(t, func() { <-done })
+				eventually(t, func() bool { srv.mu.Lock(); defer srv.mu.Unlock(); return srv.session == nil })
+				startClient(t, srv)
+				got, _, err = request(ep, []byte("after reconnect"))
+				if err != nil || string(got) != "after reconnect" {
+					t.Fatalf("reconnect %q: %v", got, err)
+				}
+			})
+		}
+	}
+}
+
+func request(port string, b []byte) ([]byte, int, error) {
+	c, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", port), 5*time.Second)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer c.Close()
+	tcp := c.(*net.TCPConn)
+	c.SetDeadline(time.Now().Add(5 * time.Second))
+	if err = writeAll(c, b); err != nil {
+		return nil, 0, err
+	}
+	if err = tcp.CloseWrite(); err != nil {
+		return nil, 0, err
+	}
+	got, err := io.ReadAll(c)
+	return got, tcp.LocalAddr().(*net.TCPAddr).Port, err
+}
+
+func TestPairing(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	srv := &server{}
+	sess := &serverSession{ctx: ctx, pending: map[string]*pending{
+		"expired": {until: time.Now().Add(-time.Second), ready: make(chan struct{})},
+		"valid":   {until: time.Now().Add(time.Second), ready: make(chan struct{})},
+	}}
+	c, other := net.Pipe()
+	defer c.Close()
+	defer other.Close()
+	if srv.attach(sess, "expired", c) || srv.attach(sess, "unknown", c) {
+		t.Fatal("accepted expired or unknown ID")
+	}
+	if !srv.attach(sess, "valid", c) || srv.attach(sess, "valid", c) {
+		t.Fatal("pairing not single use")
+	}
+}
+
+func TestBindRollbackAndIdentity(t *testing.T) {
+	occupied, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer occupied.Close()
+	good := freePort(t)
+	cfg := fixture(t, "tcp", "tls", "tcp://"+good, fmt.Sprintf("tcp://%d", occupied.Addr().(*net.TCPAddr).Port))
+	if s, err := bindServer(cfg); err == nil {
+		s.closeListeners()
+		t.Fatal("bound occupied port")
+	}
+	for _, addr := range []string{cfg.Listen, net.JoinHostPort("127.0.0.1", good)} {
+		l, err := net.Listen("tcp4", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		l.Close()
+	}
+	a, _, err := identity(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _, err := identity(cfg)
+	if err != nil || a.link() != b.link() {
+		t.Fatal("identity not persistent", err)
+	}
+	if _, err := decodeJoin("tunix://credential-sentinel"); err == nil || strings.Contains(err.Error(), "credential-sentinel") {
+		t.Fatalf("link validation: %v", err)
+	}
+}
+
+func TestPairingExpiryAndSessionBinding(t *testing.T) {
+	fwd := freePort(t)
+	cfg := fixture(t, "tcp", "tls", "tcp://"+fwd)
+	cfg.Keepalive = 2 * time.Second
+	cfg.Pair = 150 * time.Millisecond
+	srv := startFixture(t, cfg)
+	ctx := context.Background()
+	ctrl, ack, err := newCarrierDialer(srv.join).connect(ctx, time.Second, Packet{Kind: "control"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ctrl.Close()
+	if p, err := receivePacket(ctrl); err != nil || p.Kind != "rules_end" {
+		t.Fatalf("rules_end: %v %v", p, err)
+	}
+	data, _, err := newCarrierDialer(srv.join).connect(ctx, time.Second, Packet{Kind: "data", Session: ack.Session})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer data.Close()
+	if err := sendPacket(ctrl, Packet{Kind: "ready"}); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := receivePacket(ctrl); err != nil || p.Kind != "ready" {
+		t.Fatalf("ready: %v %v", p, err)
+	}
+	public, err := net.Dial("tcp", net.JoinHostPort("127.0.0.1", fwd))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer public.Close()
+	flow, err := receivePacket(ctrl)
+	if err != nil || flow.Kind != "flow" {
+		t.Fatalf("flow: %v %v", flow, err)
+	}
+	rejected := func(session string) {
+		t.Helper()
+		c, _, err := newCarrierDialer(srv.join).connect(ctx, time.Second, Packet{Kind: "data", Session: session, ID: flow.ID})
+		if err == nil {
+			c.Close()
+			t.Fatal("invalid pairing was acknowledged")
+		}
+	}
+	rejected(randomID())
+	public.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := public.Read(make([]byte, 1)); err != io.EOF {
+		t.Fatalf("pending flow did not expire: %v", err)
+	}
+	rejected(ack.Session)
+	eventually(t, func() bool { return srv.stats.pairFailures.Load() == 1 })
+}
+
+func TestShutdownDuringFlow(t *testing.T) {
+	for _, mode := range []string{"tcp", "tcpmux"} {
+		t.Run(mode, func(t *testing.T) {
+			entered := make(chan struct{})
+			left := make(chan struct{})
+			backend := tcpBackend(t, func(c *net.TCPConn) {
+				close(entered)
+				io.Copy(io.Discard, c)
+				close(left)
+			})
+			fwd := freePort(t)
+			cfg := fixture(t, mode, "wss", "tcp://"+fwd+"="+backend)
+			srv, err := bindServer(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			srv.start(ctx)
+			t.Cleanup(func() { cancel(); waitDone(t, srv.stop) })
+			_, clientDone := startClient(t, srv)
+			public, err := net.Dial("tcp", net.JoinHostPort("127.0.0.1", fwd))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer public.Close()
+			select {
+			case <-entered:
+			case <-time.After(time.Second):
+				t.Fatal("backend was not dialed")
+			}
+			cancel()
+			waitDone(t, srv.stop)
+			waitDone(t, func() { <-clientDone })
+			waitDone(t, func() { <-left })
+			public.SetReadDeadline(time.Now().Add(time.Second))
+			if _, err := public.Read(make([]byte, 1)); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Fatalf("public socket left open: %v", err)
+			}
+		})
+	}
+}
+
+func TestClientAutomaticallyReconnects(t *testing.T) {
+	backend := tcpBackend(t, func(c *net.TCPConn) {
+		b, err := io.ReadAll(c)
+		if err == nil {
+			c.Write(b)
+		}
+	})
+	fwd := freePort(t)
+	srv := startFixture(t, fixture(t, "tcpmux", "tls", "tcp://"+fwd+"="+backend))
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- runClient(ctx, srv.join) }()
+	t.Cleanup(func() {
+		cancel()
+		waitDone(t, func() {
+			if err := <-done; err != nil {
+				t.Error(err)
+			}
+		})
+	})
+	var first *serverSession
+	eventually(t, func() bool {
+		first = srv.active()
+		return first != nil
+	})
+	first.cancel()
+	eventually(t, func() bool {
+		current := srv.active()
+		return current != nil && current.id != first.id
+	})
+	payload := []byte("after automatic reconnect")
+	reply, _, err := request(fwd, payload)
+	if err != nil || !bytes.Equal(payload, reply) {
+		t.Fatalf("reconnected reply %q: %v", reply, err)
+	}
+}

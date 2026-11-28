@@ -1,0 +1,280 @@
+package main
+
+import (
+	"context"
+	"crypto/tls"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptrace"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/hashicorp/yamux"
+)
+
+const maxMessage = 8192
+const chunk = 32768
+const maxDatagram = 65507
+
+type Packet struct {
+	V       int    `json:"v,omitempty"`
+	Kind    string `json:"kind"`
+	Key     []byte `json:"key,omitempty"`
+	Session string `json:"session,omitempty"`
+	ID      string `json:"id,omitempty"`
+	Rule    Rule   `json:"rule,omitzero"`
+	Limits  Limits `json:"limits,omitzero"`
+}
+type Limits struct {
+	Handshake, Pair, Dial, Write, Keepalive, UDPIdle time.Duration
+	MaxFlows, MaxUDP                                 int
+}
+
+func (c Settings) limits() Limits {
+	return Limits{c.Handshake, c.Pair, c.Dial, c.Write, c.Keepalive, c.UDPIdle, c.MaxFlows, c.MaxUDP}
+}
+func (l Limits) valid() bool {
+	for _, v := range []time.Duration{l.Handshake, l.Pair, l.Dial, l.Write, l.Keepalive, l.UDPIdle} {
+		if v < time.Millisecond || v > 24*time.Hour {
+			return false
+		}
+	}
+	return l.MaxFlows >= 1 && l.MaxFlows <= 8192 && l.MaxUDP >= 1 && l.MaxUDP <= 8192
+}
+
+func sendPacket(w io.Writer, p Packet) error {
+	b, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	if len(b) > maxMessage {
+		return errors.New("control message too large")
+	}
+	frame := make([]byte, 2+len(b))
+	binary.BigEndian.PutUint16(frame, uint16(len(b)))
+	copy(frame[2:], b)
+	return writeAll(w, frame)
+}
+func receivePacket(r io.Reader) (Packet, error) {
+	var p Packet
+	var h [2]byte
+	if _, err := io.ReadFull(r, h[:]); err != nil {
+		return p, err
+	}
+	n := int(binary.BigEndian.Uint16(h[:]))
+	if n == 0 || n > maxMessage {
+		return p, errors.New("invalid control message size")
+	}
+	b := make([]byte, n)
+	if _, err := io.ReadFull(r, b); err != nil {
+		return p, err
+	}
+	return p, json.Unmarshal(b, &p)
+}
+func writeAll(w io.Writer, b []byte) error {
+	for len(b) > 0 {
+		n, err := w.Write(b)
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return io.ErrShortWrite
+		}
+		b = b[n:]
+	}
+	return nil
+}
+
+type carrierDialer struct {
+	join  Join
+	tls   *tls.Config
+	https *http.Client
+}
+
+func newCarrierDialer(j Join) *carrierDialer {
+	config := j.tlsConfig()
+	config.ClientSessionCache = tls.NewLRUClientSessionCache(1)
+	d := &carrierDialer{join: j, tls: config}
+	if j.Carrier == "wss" {
+		d.https = &http.Client{
+			Transport:     &http.Transport{Proxy: http.ProxyFromEnvironment, TLSClientConfig: config, DisableKeepAlives: true},
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		}
+	}
+	return d
+}
+
+func (d *carrierDialer) open(ctx context.Context) (net.Conn, error) {
+	j := d.join
+	if j.Carrier == "tls" {
+		c, err := dialTLS(ctx, j.Endpoint, d.tls)
+		if err != nil {
+			return nil, err
+		}
+		return &closingConn{Conn: c, beforeClose: traceTCP(c, j.Transport, j.Carrier, "client")}, nil
+	}
+	var trace func()
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
+		trace = traceTCP(info.Conn, j.Transport, j.Carrier, "client")
+	}})
+	ws, res, err := websocket.Dial(ctx, wssURL(j.Endpoint, j.Path), &websocket.DialOptions{HTTPClient: d.https})
+	if err != nil {
+		if res != nil {
+			return nil, fmt.Errorf("WebSocket upgrade returned HTTP %d", res.StatusCode)
+		}
+		return nil, fmt.Errorf("WebSocket dial: %w", err)
+	}
+	return websocketConn(ws, trace), nil
+}
+
+func muxConfig(l Limits) *yamux.Config {
+	c := yamux.DefaultConfig()
+	c.EnableKeepAlive = false
+	c.ConnectionWriteTimeout = l.Write
+	c.StreamOpenTimeout = l.Pair
+	c.StreamCloseTimeout = l.Pair
+	c.AcceptBacklog = min(l.MaxFlows+1, 1024)
+	c.LogOutput = io.Discard
+	return c
+}
+
+type diagnostics struct {
+	pairCount, pairNanos, pairFailures, dialCount, dialNanos, dialFailures, slowWrites atomic.Uint64
+	controlHigh, udpSendHigh, udpDialHigh                                              atomic.Uint64
+	offline, capacity, oversize, unavailable, udpTimeout, droppedTCP                   atomic.Uint64
+	authRejected, sessionRejected                                                      atomic.Uint64
+	associations                                                                       atomic.Int64
+}
+
+func queueHigh(mark *atomic.Uint64, n int) {
+	size := uint64(n)
+	for old := mark.Load(); size > old; old = mark.Load() {
+		if mark.CompareAndSwap(old, size) {
+			return
+		}
+	}
+}
+func (d *diagnostics) paired(start time.Time, r Rule, transport string) {
+	elapsed := time.Since(start)
+	d.pairCount.Add(1)
+	d.pairNanos.Add(uint64(elapsed))
+	slog.Debug("flow paired", "direction", "server_to_client", "transport", transport, "rule", r.Port, "pair_wait_ms", elapsed.Milliseconds())
+}
+func (d *diagnostics) dialed(start time.Time, r Rule, transport string, err error) {
+	elapsed := time.Since(start)
+	d.dialCount.Add(1)
+	d.dialNanos.Add(uint64(elapsed))
+	if err != nil {
+		d.dialFailures.Add(1)
+	}
+	slog.Debug("backend dial", "direction", "client_to_backend", "transport", transport, "rule", r.Port, "network", r.Network, "backend_dial_ms", elapsed.Milliseconds(), "success", err == nil)
+}
+func (d *diagnostics) report(transport, direction string, control, udpSend, udpDial int) {
+	slog.Info("tunnel counters", "transport", transport, "direction", direction,
+		"control_queue_occupancy", control, "control_queue_high_water", d.controlHigh.Load(),
+		"udp_send_queue_occupancy", udpSend, "udp_send_queue_high_water", d.udpSendHigh.Load(),
+		"udp_dial_queue_occupancy", udpDial, "udp_dial_queue_high_water", d.udpDialHigh.Load(),
+		"auth_rejected", d.authRejected.Load(), "session_rejected", d.sessionRejected.Load(), "pair_failures", d.pairFailures.Load(),
+		"pair_count", d.pairCount.Load(), "pair_wait_total_ns", d.pairNanos.Load(), "backend_dial_count", d.dialCount.Load(),
+		"backend_dial_total_ns", d.dialNanos.Load(), "backend_dial_failures", d.dialFailures.Load(),
+		"slow_writes", d.slowWrites.Load(), "tcp_rejected", d.droppedTCP.Load(), "udp_associations", d.associations.Load(),
+		"udp_idle_timeouts", d.udpTimeout.Load(), "udp_drop_offline", d.offline.Load(), "udp_drop_capacity", d.capacity.Load(),
+		"udp_drop_oversize", d.oversize.Load(), "udp_drop_unavailable", d.unavailable.Load())
+}
+func timedWrite(c net.Conn, b []byte, timeout time.Duration, d *diagnostics, r Rule, transport, direction string) error {
+	start := time.Now()
+	c.SetWriteDeadline(start.Add(timeout))
+	err := writeAll(c, b)
+	if elapsed := time.Since(start); elapsed >= 50*time.Millisecond {
+		d.slowWrites.Add(1)
+		slog.Debug("slow write", "transport", transport, "network", r.Network, "rule", r.Port, "direction", direction, "write_ms", elapsed.Milliseconds(), "success", err == nil)
+	}
+	return err
+}
+
+var buffers = sync.Pool{New: func() any { b := make([]byte, chunk+2); return &b }}
+
+func relay(ctx context.Context, local *net.TCPConn, wire net.Conn, timeout time.Duration, d *diagnostics, r Rule, transport, outbound, inbound string) {
+	stop := context.AfterFunc(ctx, func() { local.Close(); wire.SetReadDeadline(time.Now()); wire.Close() })
+	defer stop()
+	defer local.Close()
+	defer wire.Close()
+	done := make(chan error, 1)
+	go func() {
+		buf := buffers.Get().(*[]byte)
+		defer buffers.Put(buf)
+		b := *buf
+		for {
+			n, err := local.Read(b[2:])
+			if n > 0 {
+				binary.BigEndian.PutUint16(b, uint16(n))
+				if e := timedWrite(wire, b[:n+2], timeout, d, r, transport, outbound); e != nil {
+					done <- e
+					return
+				}
+			}
+			if err == io.EOF {
+				b[0], b[1] = 0, 0
+				done <- timedWrite(wire, b[:2], timeout, d, r, transport, outbound)
+				return
+			}
+			if err != nil {
+				done <- err
+				return
+			}
+		}
+	}()
+	receive := make(chan error, 1)
+	go func() {
+		buf := buffers.Get().(*[]byte)
+		defer buffers.Put(buf)
+		b := *buf
+		for {
+			if _, err := io.ReadFull(wire, b[:2]); err != nil {
+				receive <- err
+				return
+			}
+			n := int(binary.BigEndian.Uint16(b))
+			if n == 0 {
+				receive <- local.CloseWrite()
+				return
+			}
+			if n > chunk {
+				receive <- errors.New("oversized stream frame")
+				return
+			}
+			if _, err := io.ReadFull(wire, b[:n]); err != nil {
+				receive <- err
+				return
+			}
+			if err := timedWrite(local, b[:n], timeout, d, r, transport, inbound); err != nil {
+				receive <- err
+				return
+			}
+		}
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			local.Close()
+			wire.SetReadDeadline(time.Now())
+			wire.Close()
+		}
+		<-receive
+	case err := <-receive:
+		if err != nil {
+			local.Close()
+			wire.SetReadDeadline(time.Now())
+			wire.Close()
+		}
+		<-done
+	}
+}

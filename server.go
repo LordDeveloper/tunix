@@ -1,0 +1,555 @@
+package main
+
+import (
+	"context"
+	"crypto/subtle"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/hashicorp/yamux"
+)
+
+type pending struct {
+	until time.Time
+	ready chan struct{}
+	wire  net.Conn
+}
+type serverSession struct {
+	ctx     context.Context
+	cancel  context.CancelFunc
+	id      string
+	online  atomic.Bool
+	slots   chan struct{}
+	control chan Packet
+	mu      sync.Mutex
+	data    net.Conn
+	mux     *yamux.Session
+	pending map[string]*pending
+	udp     *udpServer
+}
+type server struct {
+	cfg       Settings
+	join      Join
+	tls       *tls.Config
+	carrier   net.Listener
+	bound     []forwarder
+	mu        sync.Mutex
+	session   *serverSession
+	workers   sync.WaitGroup
+	stats     diagnostics
+	handshake chan struct{}
+	ctx       context.Context
+}
+type forwarder struct {
+	rule Rule
+	tcp  net.Listener
+	udp  *net.UDPConn
+}
+
+func (f forwarder) close() {
+	if f.tcp != nil {
+		f.tcp.Close()
+	}
+	if f.udp != nil {
+		f.udp.Close()
+	}
+}
+
+func bindServer(c Settings) (*server, error) {
+	j, cfg, err := identity(c)
+	if err != nil {
+		return nil, err
+	}
+	s := &server{cfg: c, join: j, tls: cfg, handshake: make(chan struct{}, min(8192, c.MaxFlows+32))}
+	raw, err := net.Listen("tcp", c.Listen)
+	if err != nil {
+		return nil, fmt.Errorf("bind carrier %s: %w", c.Listen, err)
+	}
+	s.carrier = &carrierListener{Listener: raw, slots: make(chan struct{}, c.MaxFlows+128), transport: c.Transport, carrier: c.Carrier.Type}
+	host, _, _ := net.SplitHostPort(c.Listen)
+	for _, r := range c.Rules {
+		f := forwarder{rule: r}
+		addr := net.JoinHostPort(host, r.Port)
+		if r.Network == "tcp" {
+			f.tcp, err = net.Listen("tcp", addr)
+		} else {
+			var endpoint *net.UDPAddr
+			endpoint, err = net.ResolveUDPAddr("udp", addr)
+			if err == nil {
+				f.udp, err = net.ListenUDP("udp", endpoint)
+			}
+		}
+		if err != nil {
+			s.closeListeners()
+			return nil, fmt.Errorf("bind %s forwarder %s: %w", r.Network, addr, err)
+		}
+		s.bound = append(s.bound, f)
+	}
+	return s, nil
+}
+
+func (s *server) closeListeners() {
+	s.carrier.Close()
+	for _, f := range s.bound {
+		f.close()
+	}
+}
+func (s *server) start(ctx context.Context) {
+	s.ctx = ctx
+	s.launch(s.serveCarrier)
+	for _, f := range s.bound {
+		if f.tcp != nil {
+			s.launch(func() { s.acceptTCP(f) })
+		} else {
+			s.launch(func() { s.acceptUDP(f) })
+		}
+	}
+	s.launch(func() {
+		tick := time.NewTicker(30 * time.Second)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+				control, udpSend := 0, 0
+				if session := s.active(); session != nil {
+					control, udpSend = len(session.control), len(session.udp.lane.queue)
+				}
+				s.stats.report(s.cfg.Transport, "server", control, udpSend, 0)
+			}
+		}
+	})
+}
+func (s *server) launch(fn func()) {
+	s.workers.Add(1)
+	go func() { defer s.workers.Done(); fn() }()
+}
+func (s *server) stop() {
+	s.closeListeners()
+	s.workers.Wait()
+}
+
+func (s *server) serveCarrier() {
+	if s.cfg.Carrier.Type == "wss" {
+		cfg := s.tls.Clone()
+		cfg.NextProtos = []string{"http/1.1"}
+		h := &http.Server{
+			ReadHeaderTimeout: s.cfg.Handshake, ReadTimeout: s.cfg.Handshake, WriteTimeout: s.cfg.Handshake, IdleTimeout: s.cfg.Handshake,
+			MaxHeaderBytes: 8192,
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.EscapedPath() != s.cfg.Carrier.Path || r.URL.RawQuery != "" || r.Header.Get("Upgrade") == "" {
+					w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+					if r.Header.Get("Upgrade") != "" {
+						http.NotFound(w, r)
+						return
+					}
+					fmt.Fprintln(w, "OK")
+					return
+				}
+				if !s.takeHandshake() {
+					http.Error(w, "busy", http.StatusServiceUnavailable)
+					return
+				}
+				ws, err := websocket.Accept(w, r, nil)
+				if err != nil {
+					<-s.handshake
+					return
+				}
+				// Serve can return while an upgraded handler is active. Register it before
+				// returning from this handler through the HTTP lifecycle gate below.
+				s.handle(websocketConn(ws, func() {}))
+			}),
+		}
+		gate := &handlerGate{handler: h.Handler}
+		h.Handler = gate
+		stop := context.AfterFunc(s.ctx, func() { h.Close() })
+		defer stop()
+		err := h.Serve(tls.NewListener(s.carrier, cfg))
+		gate.close()
+		if s.ctx.Err() == nil && err != nil {
+			slog.Error("HTTPS listener stopped", "error", err)
+		}
+		return
+	}
+	for {
+		raw, err := s.carrier.Accept()
+		if err != nil {
+			return
+		}
+		if !s.takeHandshake() {
+			raw.Close()
+			continue
+		}
+		s.launch(func() { s.handle(tls.Server(raw, s.tls)) })
+	}
+}
+
+// Prevent newly dispatched HTTP handlers from racing shutdown's wait.
+type handlerGate struct {
+	mu      sync.Mutex
+	closed  bool
+	wg      sync.WaitGroup
+	handler http.Handler
+}
+
+func (g *handlerGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	g.mu.Lock()
+	if g.closed {
+		g.mu.Unlock()
+		return
+	}
+	g.wg.Add(1)
+	g.mu.Unlock()
+	defer g.wg.Done()
+	g.handler.ServeHTTP(w, r)
+}
+func (g *handlerGate) close() {
+	g.mu.Lock()
+	g.closed = true
+	g.mu.Unlock()
+	g.wg.Wait()
+}
+func (s *server) takeHandshake() bool {
+	select {
+	case s.handshake <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+func (s *server) active() *serverSession {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.session != nil && s.session.online.Load() && s.session.ctx.Err() == nil {
+		return s.session
+	}
+	return nil
+}
+func (s *server) handle(c net.Conn) {
+	released := false
+	release := func() {
+		if !released {
+			<-s.handshake
+			released = true
+		}
+	}
+	defer release()
+	owned := true
+	defer func() {
+		if owned {
+			c.Close()
+		}
+	}()
+	stop := context.AfterFunc(s.ctx, func() { c.SetDeadline(time.Now()) })
+	defer stop()
+	c.SetDeadline(time.Now().Add(s.cfg.Handshake))
+	p, err := receivePacket(c)
+	if err != nil {
+		return
+	}
+	if p.V != 1 || subtle.ConstantTimeCompare(p.Key, s.join.Key) != 1 {
+		s.stats.authRejected.Add(1)
+		sendPacket(c, Packet{Kind: "denied"})
+		slog.Debug("carrier authentication rejected", "transport", s.cfg.Transport, "carrier", s.cfg.Carrier.Type)
+		return
+	}
+	switch p.Kind {
+	case "control":
+		release()
+		s.control(c)
+	case "data":
+		s.mu.Lock()
+		session := s.session
+		s.mu.Unlock()
+		if session == nil || p.Session != session.id || session.ctx.Err() != nil {
+			return
+		}
+		if p.ID == "" {
+			session.mu.Lock()
+			if session.ctx.Err() != nil || session.data != nil {
+				session.mu.Unlock()
+				return
+			}
+			if sendPacket(c, Packet{Kind: "ok"}) != nil {
+				session.mu.Unlock()
+				return
+			}
+			c.SetDeadline(time.Time{})
+			session.data = c
+			owned = false
+			session.mu.Unlock()
+			return
+		}
+		if s.cfg.Transport == "tcp" {
+			owned = !s.attach(session, p.ID, c)
+		}
+	}
+}
+
+func (s *server) control(c net.Conn) {
+	ctx, cancel := context.WithCancel(s.ctx)
+	session := &serverSession{ctx: ctx, cancel: cancel, id: randomID(), slots: make(chan struct{}, s.cfg.MaxFlows), control: make(chan Packet, min(s.cfg.MaxFlows, 128)), pending: make(map[string]*pending)}
+	s.mu.Lock()
+	if s.session != nil {
+		s.mu.Unlock()
+		cancel()
+		s.stats.sessionRejected.Add(1)
+		sendPacket(c, Packet{Kind: "busy"})
+		slog.Debug("client session rejected", "reason", "active_session", "transport", s.cfg.Transport)
+		return
+	}
+	s.session = session
+	s.mu.Unlock()
+	stopControl := context.AfterFunc(ctx, func() { c.Close() })
+	defer stopControl()
+	defer func() {
+		cancel()
+		session.mu.Lock()
+		if session.data != nil {
+			session.data.Close()
+		}
+		session.mu.Unlock()
+		if session.mux != nil {
+			session.mux.Close()
+		}
+		s.mu.Lock()
+		s.session = nil
+		s.mu.Unlock()
+		slog.Info("client session disconnected", "transport", s.cfg.Transport, "carrier", s.cfg.Carrier.Type)
+	}()
+	if sendPacket(c, Packet{Kind: "ok", Session: session.id, Limits: s.cfg.limits()}) != nil {
+		return
+	}
+	for _, r := range s.cfg.Rules {
+		if r.Network == "udp" && sendPacket(c, Packet{Kind: "rule", Rule: r}) != nil {
+			return
+		}
+	}
+	if sendPacket(c, Packet{Kind: "rules_end"}) != nil {
+		return
+	}
+	p, err := receivePacket(c)
+	if err != nil || p.Kind != "ready" {
+		return
+	}
+	session.mu.Lock()
+	data := session.data
+	session.mu.Unlock()
+	if data == nil {
+		return
+	}
+	var wire net.Conn = data
+	if s.cfg.Transport == "tcpmux" {
+		session.mux, err = yamux.Client(data, muxConfig(s.cfg.limits()))
+		if err != nil {
+			return
+		}
+		wire, err = session.mux.Open()
+		if err != nil {
+			return
+		}
+	}
+	session.udp = newUDPServer(s, session, wire)
+	s.launch(session.udp.run)
+	session.online.Store(true)
+	slog.Info("client session established", "transport", s.cfg.Transport, "carrier", s.cfg.Carrier.Type)
+	if sendPacket(c, Packet{Kind: "ready"}) != nil {
+		return
+	}
+	readerDone := make(chan struct{})
+	go func() {
+		defer close(readerDone)
+		defer cancel()
+		for ctx.Err() == nil {
+			c.SetReadDeadline(time.Now().Add(3 * s.cfg.Keepalive))
+			p, err := receivePacket(c)
+			if err != nil {
+				return
+			}
+			switch p.Kind {
+			case "pong":
+			case "failed":
+				s.rejectPair(session, p.ID)
+			default:
+				return
+			}
+		}
+	}()
+	defer func() { c.Close(); <-readerDone }()
+	tick := time.NewTicker(s.cfg.Keepalive)
+	defer tick.Stop()
+	for {
+		var p Packet
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			p = Packet{Kind: "ping"}
+		case p = <-session.control:
+		}
+		c.SetWriteDeadline(time.Now().Add(s.cfg.Write))
+		if sendPacket(c, p) != nil {
+			return
+		}
+	}
+}
+
+func (s *server) acceptTCP(f forwarder) {
+	for {
+		c, err := f.tcp.Accept()
+		if err != nil {
+			return
+		}
+		session := s.active()
+		if session == nil {
+			s.stats.droppedTCP.Add(1)
+			c.Close()
+			continue
+		}
+		select {
+		case session.slots <- struct{}{}:
+			s.launch(func() { defer func() { <-session.slots }(); s.forwardTCP(session, f.rule, c) })
+		default:
+			s.stats.droppedTCP.Add(1)
+			c.Close()
+		}
+	}
+}
+
+func (s *server) attach(session *serverSession, id string, c net.Conn) bool {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	p := session.pending[id]
+	if p == nil || session.ctx.Err() != nil || !time.Now().Before(p.until) {
+		return false
+	}
+	// Do not hold the session lock across writes on untrusted sockets.
+	delete(session.pending, id)
+	p.wire = c
+	close(p.ready)
+	return true
+}
+func (s *server) rejectPair(session *serverSession, id string) {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	if p := session.pending[id]; p != nil {
+		delete(session.pending, id)
+		close(p.ready)
+	}
+}
+
+func (s *server) forwardTCP(session *serverSession, r Rule, local net.Conn) {
+	defer local.Close()
+	start := time.Now()
+	paired := false
+	defer func() {
+		if !paired {
+			s.stats.pairFailures.Add(1)
+		}
+	}()
+	until := start.Add(s.cfg.Pair)
+	var wire net.Conn
+	if session.mux != nil {
+		var err error
+		wire, err = session.mux.Open()
+		if err != nil {
+			return
+		}
+		defer wire.Close()
+		wire.SetDeadline(until)
+		if sendPacket(wire, Packet{Kind: "flow", Rule: r}) != nil {
+			return
+		}
+	} else {
+		id := randomID()
+		p := &pending{until: until, ready: make(chan struct{})}
+		session.mu.Lock()
+		session.pending[id] = p
+		session.mu.Unlock()
+		defer func() { session.mu.Lock(); delete(session.pending, id); session.mu.Unlock() }()
+		select {
+		case session.control <- Packet{Kind: "flow", ID: id, Rule: r}:
+			queueHigh(&s.stats.controlHigh, len(session.control))
+		default:
+			s.stats.droppedTCP.Add(1)
+			return
+		}
+		timer := time.NewTimer(time.Until(until))
+		defer timer.Stop()
+		select {
+		case <-p.ready:
+		case <-session.ctx.Done():
+		case <-timer.C:
+		}
+		session.mu.Lock()
+		delete(session.pending, id)
+		wire = p.wire
+		session.mu.Unlock()
+		if wire == nil {
+			slog.Debug("flow pairing failed", "transport", s.cfg.Transport, "rule", r.Port, "pair_wait_ms", time.Since(start).Milliseconds())
+			return
+		}
+		defer wire.Close()
+		wire.SetDeadline(until)
+	}
+	if err := session.ctx.Err(); err != nil {
+		return
+	}
+	// A dedicated carrier has already dialed; a mux stream reports its result here.
+	if session.mux != nil {
+		p, err := receivePacket(wire)
+		if err != nil || p.Kind != "ok" {
+			return
+		}
+	} else if sendPacket(wire, Packet{Kind: "ok"}) != nil {
+		return
+	}
+	paired = true
+	s.stats.paired(start, r, s.cfg.Transport)
+	wire.SetDeadline(time.Time{})
+	if r.Proxy {
+		if err := timedWrite(wire, proxyFrame(local), s.cfg.Write, &s.stats, r, s.cfg.Transport, "server_to_client"); err != nil {
+			return
+		}
+	}
+	relay(session.ctx, local.(*net.TCPConn), wire, s.cfg.Write, &s.stats, r, s.cfg.Transport, "server_to_client", "server_to_public")
+}
+
+func proxyFrame(c net.Conn) []byte {
+	b := proxyHeader(c)
+	return append([]byte{0, byte(len(b))}, b...)
+}
+
+func (s *server) acceptUDP(f forwarder) {
+	b := make([]byte, maxDatagram+1)
+	number, _ := strconv.Atoi(f.rule.Port)
+	for {
+		n, src, err := f.udp.ReadFromUDPAddrPort(b)
+		if err != nil {
+			return
+		}
+		if n > maxDatagram {
+			s.stats.oversize.Add(1)
+			continue
+		}
+		session := s.active()
+		if session == nil {
+			s.stats.offline.Add(1)
+			continue
+		}
+		session.udp.send(f.udp, uint16(number), src, b[:n])
+	}
+}
+
+var errDenied = errors.New("join credential rejected")
+var errBusy = errors.New("server already has an active client")

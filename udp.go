@@ -1,0 +1,330 @@
+package main
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"io"
+	"net"
+	"net/netip"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+const udpHeader = 12 // Two-byte payload size, two-byte rule port, eight-byte association ID.
+const udpQueue = 128
+
+type datagram struct {
+	port uint16
+	id   uint64
+	body []byte
+}
+type udpLane struct {
+	wire      net.Conn
+	queue     chan datagram
+	stats     *diagnostics
+	limits    Limits
+	transport string
+	direction string
+}
+
+func newUDPLane(w net.Conn, stats *diagnostics, l Limits, transport, direction string) *udpLane {
+	return &udpLane{wire: w, queue: make(chan datagram, udpQueue), stats: stats, limits: l, transport: transport, direction: direction}
+}
+func (l *udpLane) send(port uint16, id uint64, b []byte) {
+	if len(l.queue) == cap(l.queue) {
+		l.stats.capacity.Add(1)
+		return
+	}
+	p := datagram{port: port, id: id, body: append([]byte(nil), b...)}
+	select {
+	case l.queue <- p:
+		queueHigh(&l.stats.udpSendHigh, len(l.queue))
+	default:
+		l.stats.capacity.Add(1)
+	}
+}
+func (l *udpLane) run(ctx context.Context, receive func(datagram), sweep func(), failed func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := context.AfterFunc(ctx, func() { l.wire.SetReadDeadline(time.Now()); l.wire.Close() })
+	defer stop()
+	defer l.wire.Close()
+	var workers sync.WaitGroup
+	workers.Go(func() {
+		defer cancel()
+		buf := make([]byte, udpHeader+maxDatagram)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case p := <-l.queue:
+				binary.BigEndian.PutUint16(buf, uint16(len(p.body)))
+				binary.BigEndian.PutUint16(buf[2:], p.port)
+				binary.BigEndian.PutUint64(buf[4:], p.id)
+				copy(buf[udpHeader:], p.body)
+				if err := timedWrite(l.wire, buf[:udpHeader+len(p.body)], l.limits.Write, l.stats, Rule{Network: "udp", Port: strconv.Itoa(int(p.port))}, l.transport, l.direction); err != nil {
+					return
+				}
+			}
+		}
+	})
+	workers.Go(func() {
+		interval := max(time.Millisecond, min(time.Second, l.limits.UDPIdle/2))
+		tick := time.NewTicker(interval)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+				sweep()
+			}
+		}
+	})
+	b := make([]byte, maxDatagram)
+	var h [udpHeader]byte
+	for ctx.Err() == nil {
+		if _, err := io.ReadFull(l.wire, h[:]); err != nil {
+			break
+		}
+		n := int(binary.BigEndian.Uint16(h[:]))
+		if n > maxDatagram {
+			l.stats.oversize.Add(1)
+			break
+		}
+		if _, err := io.ReadFull(l.wire, b[:n]); err != nil {
+			break
+		}
+		receive(datagram{port: binary.BigEndian.Uint16(h[2:]), id: binary.BigEndian.Uint64(h[4:]), body: b[:n]})
+	}
+	cancel()
+	failed()
+	workers.Wait()
+}
+
+type sourceKey struct {
+	port uint16
+	addr netip.AddrPort
+}
+type sourceAssociation struct {
+	id     uint64
+	socket *net.UDPConn
+	key    sourceKey
+	last   time.Time
+}
+type udpServer struct {
+	lane     *udpLane
+	session  *serverSession
+	mu       sync.Mutex
+	next     uint64
+	bySource map[sourceKey]*sourceAssociation
+	byID     map[uint64]*sourceAssociation
+}
+
+func newUDPServer(s *server, session *serverSession, wire net.Conn) *udpServer {
+	return &udpServer{session: session, lane: newUDPLane(wire, &s.stats, s.cfg.limits(), s.cfg.Transport, "server_to_client"),
+		bySource: make(map[sourceKey]*sourceAssociation), byID: make(map[uint64]*sourceAssociation)}
+}
+func (u *udpServer) send(socket *net.UDPConn, port uint16, src netip.AddrPort, b []byte) {
+	key := sourceKey{port, src}
+	u.mu.Lock()
+	if u.session.ctx.Err() != nil {
+		u.mu.Unlock()
+		u.lane.stats.offline.Add(1)
+		return
+	}
+	a := u.bySource[key]
+	if a == nil {
+		if len(u.byID) >= u.lane.limits.MaxUDP {
+			u.mu.Unlock()
+			u.lane.stats.capacity.Add(1)
+			return
+		}
+		u.next++
+		a = &sourceAssociation{id: u.next, socket: socket, key: key}
+		u.bySource[key], u.byID[a.id] = a, a
+		u.lane.stats.associations.Add(1)
+	}
+	a.last = time.Now()
+	u.mu.Unlock()
+	u.lane.send(port, a.id, b)
+}
+func (u *udpServer) receive(p datagram) {
+	u.mu.Lock()
+	a := u.byID[p.id]
+	if a != nil && a.key.port == p.port {
+		a.last = time.Now()
+	} else {
+		a = nil
+	}
+	u.mu.Unlock()
+	if a == nil {
+		u.lane.stats.unavailable.Add(1)
+		return
+	}
+	if _, err := a.socket.WriteToUDPAddrPort(p.body, a.key.addr); err != nil {
+		u.lane.stats.unavailable.Add(1)
+	}
+}
+func (u *udpServer) sweep() {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	for id, a := range u.byID {
+		if time.Since(a.last) >= u.lane.limits.UDPIdle {
+			delete(u.byID, id)
+			delete(u.bySource, a.key)
+			u.lane.stats.associations.Add(-1)
+			u.lane.stats.udpTimeout.Add(1)
+		}
+	}
+}
+func (u *udpServer) run() {
+	u.lane.run(u.session.ctx, u.receive, u.sweep, u.session.cancel)
+	u.mu.Lock()
+	u.lane.stats.associations.Add(-int64(len(u.byID)))
+	clear(u.byID)
+	clear(u.bySource)
+	u.mu.Unlock()
+}
+
+type backendAssociation struct {
+	last   atomic.Int64
+	socket *net.UDPConn
+	port   uint16
+}
+type udpClient struct {
+	lane         *udpLane
+	client       *clientState
+	rules        map[uint16]Rule
+	mu           sync.Mutex
+	associations map[uint64]*backendAssociation
+	workers      sync.WaitGroup
+	jobs         chan datagram
+}
+
+func newUDPClient(s *clientState, wire net.Conn, rules map[uint16]Rule) *udpClient {
+	return &udpClient{client: s, lane: newUDPLane(wire, s.stats, s.limits, s.join.Transport, "client_to_server"),
+		rules: rules, associations: make(map[uint64]*backendAssociation), jobs: make(chan datagram, 32)}
+}
+func (u *udpClient) receive(p datagram) {
+	p.body = append([]byte(nil), p.body...)
+	// Route new DNS/dials through a bounded worker to keep slow resolution off the lane.
+	select {
+	case u.jobs <- p:
+		queueHigh(&u.lane.stats.udpDialHigh, len(u.jobs))
+	default:
+		u.lane.stats.capacity.Add(1)
+	}
+}
+func (u *udpClient) deliver(ctx context.Context, p datagram) {
+	rule, ok := u.rules[p.port]
+	if !ok || p.id == 0 {
+		u.lane.stats.unavailable.Add(1)
+		return
+	}
+	u.mu.Lock()
+	a := u.associations[p.id]
+	if a == nil && len(u.associations) >= u.client.limits.MaxUDP {
+		u.mu.Unlock()
+		u.lane.stats.capacity.Add(1)
+		return
+	}
+	u.mu.Unlock()
+	if a == nil {
+		start := time.Now()
+		d := net.Dialer{Timeout: u.client.limits.Dial}
+		conn, err := d.DialContext(ctx, "udp", rule.Target)
+		u.lane.stats.dialed(start, rule, u.client.join.Transport, err)
+		if err != nil {
+			u.lane.stats.unavailable.Add(1)
+			return
+		}
+		a = &backendAssociation{socket: conn.(*net.UDPConn), port: p.port}
+		a.last.Store(time.Now().UnixNano())
+		u.mu.Lock()
+		u.associations[p.id] = a
+		u.lane.stats.associations.Add(1)
+		u.mu.Unlock()
+		u.workers.Go(func() { u.replies(p.id, a) })
+	}
+	if a.port != p.port {
+		u.lane.stats.unavailable.Add(1)
+		return
+	}
+	a.last.Store(time.Now().UnixNano())
+	a.socket.SetWriteDeadline(time.Now().Add(u.client.limits.Write))
+	if _, err := a.socket.Write(p.body); err != nil {
+		u.lane.stats.unavailable.Add(1)
+	}
+}
+func (u *udpClient) replies(id uint64, a *backendAssociation) {
+	// One reusable read buffer per active reply, with a small stack footprint while idle.
+	b := make([]byte, maxDatagram+1)
+	defer u.remove(id, a)
+	for {
+		n, err := a.socket.Read(b)
+		if err != nil {
+			if !errors.Is(err, net.ErrClosed) {
+				u.lane.stats.unavailable.Add(1)
+			}
+			return
+		}
+		if n > maxDatagram {
+			u.lane.stats.oversize.Add(1)
+			continue
+		}
+		a.last.Store(time.Now().UnixNano())
+		u.lane.send(a.port, id, b[:n])
+	}
+}
+func (u *udpClient) remove(id uint64, a *backendAssociation) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.associations[id] == a {
+		delete(u.associations, id)
+		u.lane.stats.associations.Add(-1)
+		a.socket.Close()
+	}
+}
+func (u *udpClient) sweep() {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	for id, a := range u.associations {
+		if time.Since(time.Unix(0, a.last.Load())) >= u.client.limits.UDPIdle {
+			delete(u.associations, id)
+			u.lane.stats.associations.Add(-1)
+			u.lane.stats.udpTimeout.Add(1)
+			a.socket.Close()
+		}
+	}
+}
+func (u *udpClient) run() {
+	done := make(chan struct{})
+	jobCtx, stop := context.WithCancel(u.client.ctx)
+	defer stop()
+	go func() {
+		defer close(done)
+		for jobCtx.Err() == nil {
+			select {
+			case <-jobCtx.Done():
+				return
+			case job := <-u.jobs:
+				u.deliver(jobCtx, job)
+			}
+		}
+	}()
+	u.lane.run(u.client.ctx, u.receive, u.sweep, func() {
+		stop()
+		u.client.ctrl.SetReadDeadline(time.Now())
+	})
+	<-done
+	u.mu.Lock()
+	for _, a := range u.associations {
+		a.socket.Close()
+	}
+	u.mu.Unlock()
+	u.workers.Wait()
+}
