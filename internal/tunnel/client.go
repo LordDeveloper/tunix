@@ -36,7 +36,7 @@ func (d *carrierDialer) connect(ctx context.Context, timeout time.Duration, p Pa
 		case "denied":
 			err = errDenied
 		case "busy":
-			err = io.EOF
+			err = errActive
 		default:
 			err = errors.New("invalid carrier acknowledgement")
 		}
@@ -50,25 +50,37 @@ func (d *carrierDialer) connect(ctx context.Context, timeout time.Duration, p Pa
 
 func runClient(ctx context.Context, j Join) error { return clientLoop(ctx, j, nil) }
 func clientLoop(ctx context.Context, j Join, ready func() error) error {
+	ctx, restart := restartContext(ctx)
+	defer restart.cancel()
 	joined := false
+	var readyErr error
 	backoff := 200 * time.Millisecond
 	failures := 0
 	var stats diagnostics
 	for ctx.Err() == nil {
 		start := time.Now()
-		online, err := clientSessionReady(ctx, j, &stats, func() error {
+		online, err := clientSessionReady(ctx, j, &stats, restart, func() error {
 			if !joined && ready != nil {
-				if err := ready(); err != nil {
-					return err
+				if readyErr = ready(); readyErr != nil {
+					return readyErr
 				}
 			}
 			joined = true
 			return nil
 		})
+		if restart.restarting.Load() {
+			return ErrRestart
+		}
 		if ctx.Err() != nil {
 			return nil
 		}
-		if errors.Is(err, errDenied) || (!joined && (ready != nil || errors.Is(err, io.EOF))) {
+		if readyErr != nil {
+			return readyErr
+		}
+		if errors.Is(err, errActive) && !joined {
+			return io.EOF
+		}
+		if errors.Is(err, errDenied) {
 			return err
 		}
 		if online || time.Since(start) > time.Minute {
@@ -82,10 +94,16 @@ func clientLoop(ctx context.Context, j Join, ready func() error) error {
 		}
 		select {
 		case <-ctx.Done():
+			if restart.restarting.Load() {
+				return ErrRestart
+			}
 			return nil
 		case <-time.After(delay):
 		}
 		backoff = min(2*backoff, 10*time.Second)
+	}
+	if restart.restarting.Load() {
+		return ErrRestart
 	}
 	return nil
 }
@@ -114,18 +132,18 @@ func (s *clientState) notify(p Packet) error {
 	return err
 }
 func clientSession(parent context.Context, j Join, stats *diagnostics) (bool, error) {
-	return clientSessionReady(parent, j, stats, func() error { return nil })
+	return clientSessionReady(parent, j, stats, nil, func() error { return nil })
 }
-func clientSessionReady(parent context.Context, j Join, stats *diagnostics, ready func() error) (bool, error) {
+func clientSessionReady(parent context.Context, j Join, stats *diagnostics, restart *restartState, ready func() error) (bool, error) {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	dialer := newCarrierDialer(j)
-	c, ack, err := dialer.connect(ctx, 10*time.Second, Packet{Kind: "control"})
+	c, ack, err := dialer.connect(ctx, 10*time.Second, Packet{Kind: "control", Manage: true})
 	if err != nil {
 		return false, err
 	}
 	defer c.Close()
-	stop := context.AfterFunc(ctx, func() { c.SetDeadline(time.Now()) })
+	stop := context.AfterFunc(ctx, func() { c.Close() })
 	defer stop()
 	l := ack.Limits
 	if !l.valid() || len(ack.Session) != 22 {
@@ -188,6 +206,12 @@ func clientSessionReady(parent context.Context, j Join, stats *diagnostics, read
 	if err := ready(); err != nil {
 		return false, err
 	}
+	var control *restartControl
+	if ack.Manage {
+		var detach func()
+		control, detach = restart.attach(st.notify)
+		defer detach()
+	}
 	slog.Info("joined server", "transport", j.Transport, "carrier", j.Carrier)
 	defer slog.Info("server session disconnected", "transport", j.Transport, "carrier", j.Carrier)
 	if mux != nil {
@@ -233,9 +257,17 @@ func clientSessionReady(parent context.Context, j Join, stats *diagnostics, read
 		if err != nil {
 			return true, err
 		}
+		if ack.Manage && restart.receive(control, p) {
+			if restart.restarting.Load() {
+				return true, ErrRestart
+			}
+			continue
+		}
 		switch p.Kind {
+		case "rtt":
+			slog.Info("tunnel connected", "role", "client", "name", j.Name, "rtt_us", p.RTTMicros)
 		case "ping":
-			if err = st.notify(Packet{Kind: "pong"}); err != nil {
+			if err = st.notify(Packet{Kind: "pong", ID: p.ID}); err != nil {
 				return true, err
 			}
 		case "flow":

@@ -60,6 +60,8 @@ Set the forwarding destinations before starting a remote deployment. Use `tunix 
 
 Named tunnels use persistent systemd units on systemd 240 or newer. `create` registers the server unit, which can be started after editing the template. `join` registers and starts the client unit. View diagnostics with `sudo tunix logs office`. To enable a unit at boot explicitly, run `sudo systemctl enable tunix-office.service` on the server or `sudo systemctl enable tunix-client.office.service` on the client. For a foreground process, use `sudo tunix run office`, which emits the link directly to stdout. An existing standalone config can still be run with `tunix run -c ./server.yaml`.
 
+**Restart** sends an authenticated control request to the connected peer. The managed server and client each exit once and systemd restarts both processes. Use the server or client management menu, or run `sudo tunix restart NAME`. If both roles live on one host, specify `server` or `client` as the final argument. If the peer is unreachable, Restart restarts the local service. The client keeps trying with bounded exponential backoff during outages and while waiting for its first connection. A healthy session still rejects another client's initial join. After each connection, both logs include `rtt_us`, the round-trip time in microseconds measured over the control connection. Upgrade both peers before using coordinated restart.
+
 ```text
 /etc/tunix/
 └── tunnels/

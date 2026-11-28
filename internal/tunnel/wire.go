@@ -25,13 +25,15 @@ const chunk = 32768
 const maxDatagram = 65507
 
 type Packet struct {
-	V       int    `json:"v,omitempty"`
-	Kind    string `json:"kind"`
-	Key     []byte `json:"key,omitempty"`
-	Session string `json:"session,omitempty"`
-	ID      string `json:"id,omitempty"`
-	Rule    Rule   `json:"rule,omitzero"`
-	Limits  Limits `json:"limits,omitzero"`
+	Manage    bool   `json:"manage,omitempty"`
+	RTTMicros int64  `json:"rtt_us,omitempty"`
+	V         int    `json:"v,omitempty"`
+	Kind      string `json:"kind"`
+	Key       []byte `json:"key,omitempty"`
+	Session   string `json:"session,omitempty"`
+	ID        string `json:"id,omitempty"`
+	Rule      Rule   `json:"rule,omitzero"`
+	Limits    Limits `json:"limits,omitzero"`
 }
 type Limits struct {
 	Handshake, Pair, Dial, Write, Keepalive, UDPIdle time.Duration

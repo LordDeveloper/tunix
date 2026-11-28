@@ -33,7 +33,7 @@ func TestMenuAndTLS(t *testing.T) {
 		"journalctl": `printf 'journal for %s\n' "$6"`,
 	})
 	var stdout, stderr bytes.Buffer
-	app := New("test-build", strings.NewReader("2\neast\n2\n1\n1\n1\n2\n6\n7\n1\n3\n8\n2\n5\n"), &stdout, &stderr)
+	app := New("test-build", strings.NewReader("2\neast\n2\n1\n1\n1\n2\n6\n7\n1\n3\n9\n2\n5\n"), &stdout, &stderr)
 	app.store.Root = t.TempDir()
 	if err := app.Run(t.Context(), nil); err != nil {
 		t.Fatal(err)

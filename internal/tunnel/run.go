@@ -74,12 +74,13 @@ func Run(ctx context.Context, config string, layout Layout, stdout io.Writer, re
 		srv.closeListeners()
 		return err
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	ctx, restart := restartContext(ctx)
+	defer restart.cancel()
+	srv.restart = restart
 	srv.start(ctx)
 	if ready != nil {
 		if err := ready(); err != nil {
-			cancel()
+			restart.cancel()
 			srv.stop()
 			return err
 		}
@@ -87,6 +88,9 @@ func Run(ctx context.Context, config string, layout Layout, stdout io.Writer, re
 	<-ctx.Done()
 	srv.stop()
 	srv.stats.report(cfg.Transport, "server", 0, 0, 0)
+	if restart.restarting.Load() {
+		return ErrRestart
+	}
 	return nil
 }
 

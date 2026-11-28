@@ -12,7 +12,7 @@ import (
 	"github.com/LordDeveloper/tunix/internal/tunnel"
 )
 
-var usage = errors.New("usage: tunix run NAME | tunix run -c server.yaml | tunix join '<link>' | tunix create NAME [tcp|tcpmux] | tunix list | tunix start|stop|status|logs NAME | tunix link NAME [HOST:PORT] | tunix tls generate NAME [--rotate] | tunix update | tunix version")
+var usage = errors.New("usage: tunix run NAME | tunix run -c server.yaml | tunix join '<link>' | tunix create NAME [tcp|tcpmux] | tunix list | tunix start|stop|status|logs NAME | tunix restart NAME [server|client] | tunix link NAME [HOST:PORT] | tunix tls generate NAME [--rotate] | tunix update | tunix version")
 
 type App struct {
 	version     string
@@ -145,6 +145,21 @@ func (a *App) Run(ctx context.Context, args []string) error {
 		}
 		_, err = fmt.Fprintf(a.out, "TLS identity: %s/identity.pem\nSHA-256: %s\n", t.Certificates, fingerprint)
 		return err
+	case "restart":
+		if len(args) != 2 && (len(args) != 3 || (args[2] != "server" && args[2] != "client")) {
+			return usage
+		}
+		t, err := a.store.Open(args[1])
+		if err != nil {
+			return err
+		}
+		role := "server"
+		if len(args) == 3 {
+			role = args[2]
+		} else if !t.Has(role) && t.Has("client") {
+			role = "client"
+		}
+		return t.Service(ctx, role, "restart", a.out, a.errOut)
 	case "start", "stop", "status", "logs", "link":
 		if len(args) != 2 && (args[0] != "link" || len(args) != 3 || args[2] == "") {
 			return usage

@@ -36,6 +36,7 @@ type serverSession struct {
 	udp     *udpServer
 }
 type server struct {
+	restart   *restartState
 	cfg       Settings
 	join      Join
 	tls       *tls.Config
@@ -266,7 +267,7 @@ func (s *server) handle(c net.Conn) {
 	switch p.Kind {
 	case "control":
 		release()
-		s.control(c)
+		s.control(c, p.Manage)
 	case "data":
 		s.mu.Lock()
 		session := s.session
@@ -296,14 +297,18 @@ func (s *server) handle(c net.Conn) {
 	}
 }
 
-func (s *server) control(c net.Conn) {
+func (s *server) control(c net.Conn, manage bool) {
 	ctx, cancel := context.WithCancel(s.ctx)
 	session := &serverSession{ctx: ctx, cancel: cancel, id: randomID(), slots: make(chan struct{}, s.cfg.MaxFlows), control: make(chan Packet, min(s.cfg.MaxFlows, 128)), pending: make(map[string]*pending)}
 	s.mu.Lock()
 	if s.session != nil {
+		occupied := s.session.online.Load() && s.session.ctx.Err() == nil
 		s.mu.Unlock()
 		cancel()
 		s.stats.sessionRejected.Add(1)
+		if manage && occupied {
+			sendPacket(c, Packet{Kind: "busy"})
+		}
 		slog.Debug("client session rejected", "reason", "active_session", "transport", s.cfg.Transport)
 		return
 	}
@@ -326,7 +331,7 @@ func (s *server) control(c net.Conn) {
 		s.mu.Unlock()
 		slog.Info("client session disconnected", "transport", s.cfg.Transport, "carrier", s.cfg.Carrier.Type)
 	}()
-	if sendPacket(c, Packet{Kind: "ok", Session: session.id, Limits: s.cfg.limits()}) != nil {
+	if sendPacket(c, Packet{Kind: "ok", Session: session.id, Limits: s.cfg.limits(), Manage: manage}) != nil {
 		return
 	}
 	for _, r := range s.cfg.Rules {
@@ -365,6 +370,24 @@ func (s *server) control(c net.Conn) {
 	if sendPacket(c, Packet{Kind: "ready"}) != nil {
 		return
 	}
+	var writeMu sync.Mutex
+	send := func(p Packet) error {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		c.SetWriteDeadline(time.Now().Add(s.cfg.Write))
+		return sendPacket(c, p)
+	}
+	var control *restartControl
+	var started time.Time
+	if manage {
+		var detach func()
+		control, detach = s.restart.attach(send)
+		defer detach()
+		started = time.Now()
+		if err := send(Packet{Kind: "ping", ID: "initial"}); err != nil {
+			return
+		}
+	}
 	readerDone := make(chan struct{})
 	go func() {
 		defer close(readerDone)
@@ -375,8 +398,19 @@ func (s *server) control(c net.Conn) {
 			if err != nil {
 				return
 			}
+			if manage && s.restart.receive(control, p) {
+				continue
+			}
 			switch p.Kind {
 			case "pong":
+				if !started.IsZero() && p.ID == "initial" {
+					rtt := time.Since(started).Microseconds()
+					started = time.Time{}
+					slog.Info("tunnel connected", "role", "server", "name", s.cfg.Name, "rtt_us", rtt)
+					if err := send(Packet{Kind: "rtt", RTTMicros: rtt}); err != nil {
+						return
+					}
+				}
 			case "failed":
 				s.rejectPair(session, p.ID)
 			default:
@@ -396,8 +430,7 @@ func (s *server) control(c net.Conn) {
 			p = Packet{Kind: "ping"}
 		case p = <-session.control:
 		}
-		c.SetWriteDeadline(time.Now().Add(s.cfg.Write))
-		if sendPacket(c, p) != nil {
+		if send(p) != nil {
 			return
 		}
 	}

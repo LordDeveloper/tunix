@@ -33,14 +33,16 @@ jobs:
           }
           trap cleanup EXIT
           sudo "$bin" create actions-smoke tcpmux
-          sudo "$bin" start actions-smoke
-          for ((attempt = 0; attempt < 30; attempt++)); do
-            if link="$(sudo "$bin" link actions-smoke 2>/dev/null)"; then break; fi
-            sleep 0.2
-          done
-          test -n "${link:-}"
+          link="$(sudo "$bin" link actions-smoke)"
+          test -n "$link"
           echo "::add-mask::$link"
-          sudo "$bin" join "$link" | grep -Fx 'Tunnel client joined'
+          timeout 30s sudo "$bin" join "$link" > join.out &
+          joining=$!
+          sleep 0.5
+          kill -0 "$joining"
+          sudo "$bin" start actions-smoke
+          wait "$joining"
+          grep -Fx 'Tunnel client joined' join.out
           sudo test -f /etc/tunix/tunnels/actions-smoke/client.yaml
           sudo test ! -e /etc/tunix/tunnels/actions-smoke/state
           sudo test ! -e /etc/tunix/tunnels/actions-smoke/runtime
@@ -50,6 +52,36 @@ jobs:
           set -e
           test "$result" -ne 0
           grep -Fq 'error=EOF' <<< "$rejected"
+          server=tunix-actions-smoke.service
+          client=tunix-client.actions-smoke.service
+          pid() { sudo systemctl show --property=MainPID --value "$1"; }
+          wait_rtt() {
+            local unit="$1" process="$2"
+            for ((attempt = 0; attempt < 50; attempt++)); do
+              if sudo journalctl --no-pager -u "$unit" "_PID=$process" -o cat | grep -F 'rtt_us='; then return 0; fi
+              sleep 0.2
+            done
+            sudo journalctl --no-pager -u "$unit" -n 40
+            return 1
+          }
+          wait_rtt "$server" "$(pid "$server")"
+          wait_rtt "$client" "$(pid "$client")"
+          for role in server client; do
+            old_server="$(pid "$server")"
+            old_client="$(pid "$client")"
+            sudo "$bin" restart actions-smoke "$role"
+            for ((attempt = 0; attempt < 75; attempt++)); do
+              new_server="$(pid "$server")"
+              new_client="$(pid "$client")"
+              if [[ "$new_server" != 0 && "$new_server" != "$old_server" &&
+                    "$new_client" != 0 && "$new_client" != "$old_client" ]]; then break; fi
+              sleep 0.2
+            done
+            [[ "$new_server" != 0 && "$new_server" != "$old_server" ]]
+            [[ "$new_client" != 0 && "$new_client" != "$old_client" ]]
+            wait_rtt "$server" "$new_server"
+            wait_rtt "$client" "$new_client"
+          done
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: tunix-linux

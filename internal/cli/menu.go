@@ -150,7 +150,7 @@ func (s screen) manageTunnel(ctx context.Context, name string) error {
 	} else {
 		config = t.ClientConfig
 	}
-	options = append(options, "Back")
+	options = append(options, "Restart", "Back")
 	for ctx.Err() == nil {
 		choice, err := s.choose(ctx, "Tunnel "+name+" ("+role+")", options)
 		if err != nil {
@@ -170,7 +170,7 @@ func (s screen) manageTunnel(ctx context.Context, name string) error {
 			continue
 		case "View logs":
 			err = t.Service(ctx, role, "logs", s.app.out, s.app.errOut)
-		case "Start", "Stop", "Status":
+		case "Start", "Stop", "Status", "Restart":
 			err = t.Service(ctx, role, strings.ToLower(options[choice]), s.app.out, s.app.errOut)
 		case "Get join link":
 			err = s.app.Run(ctx, []string{"link", name})

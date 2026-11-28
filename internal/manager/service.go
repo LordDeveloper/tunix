@@ -39,13 +39,14 @@ func (t Tunnel) Register(ctx context.Context, role string, stderr io.Writer) err
 	}
 	unit := t.Unit(role)
 	quote := func(s string) string { return strconv.Quote(strings.ReplaceAll(s, "%", "%%")) }
-	verb, output := "client-run", "journal"
+	verb, output, timeout := "client-run", "journal", "infinity"
 	if role == "server" {
-		verb, output = "run", "null"
+		verb, output, timeout = "run", "null", "30s"
 	}
 	data := fmt.Sprintf(`[Unit]
 Description=Tunix %s %s
 After=network.target
+StartLimitIntervalSec=0
 
 [Service]
 Type=notify
@@ -53,11 +54,15 @@ UMask=0077
 ExecStart=:%s %s %s
 StandardOutput=%s
 StandardError=journal
-TimeoutStartSec=30s
+TimeoutStartSec=%s
+Restart=on-failure
+RestartSec=1s
+RestartPreventExitStatus=1 42
+RestartForceExitStatus=43
 
 [Install]
 WantedBy=multi-user.target
-`, role, t.Name, quote(executable), verb, t.Name, output)
+`, role, t.Name, quote(executable), verb, t.Name, output, timeout)
 	path := filepath.Join(t.Directory, unit)
 	if previous, err := os.ReadFile(path); err != nil || string(previous) != data {
 		if err := atomicFile(path, []byte(data)); err != nil {
@@ -82,6 +87,18 @@ func (t Tunnel) Service(ctx context.Context, role, action string, stdout, stderr
 	unit := t.Unit(role)
 	if !t.Has(role) {
 		return fmt.Errorf("missing or insecure %s configuration for %s", role, t.Name)
+	}
+	if action == "restart" {
+		if err := t.Register(ctx, role, stderr); err != nil {
+			return err
+		}
+		if t.Active(ctx, role) {
+			if err := command(ctx, stdout, stderr, "systemctl", "kill", "--kill-who=main", "--signal=USR1", unit); err != nil {
+				return fmt.Errorf("request restart for %s: %w", unit, err)
+			}
+			return nil
+		}
+		return command(ctx, stdout, stderr, "systemctl", "--no-block", "restart", unit)
 	}
 	if action == "logs" {
 		return command(ctx, stdout, stderr, "journalctl", "--no-pager", "-n", "100", "-u", unit)
@@ -110,6 +127,7 @@ func (t Tunnel) Service(ctx context.Context, role, action string, stdout, stderr
 }
 
 const ClientRejectedStatus = 42
+const RestartStatus = 43
 
 func NotifyReady() error {
 	address := os.Getenv("NOTIFY_SOCKET")
