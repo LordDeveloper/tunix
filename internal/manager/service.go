@@ -71,6 +71,11 @@ WantedBy=multi-user.target
 	if err != nil {
 		return err
 	}
+	migrates := legacy == filepath.Join(t.Directory, unit) || legacy == filepath.Join(t.Directory, "runtime", unit)
+	var enabled strings.Builder
+	if migrates {
+		_ = command(ctx, &enabled, io.Discard, "systemctl", "is-enabled", unit)
+	}
 	if !exists || string(previous) != data {
 		if err := atomicFileMode(path, []byte(data), 0644); err != nil {
 			return err
@@ -80,7 +85,17 @@ WantedBy=multi-user.target
 	if err := command(ctx, io.Discard, stderr, "systemctl", "daemon-reload"); err != nil {
 		return err
 	}
-	if legacy == filepath.Join(t.Directory, unit) || legacy == filepath.Join(t.Directory, "runtime", unit) {
+	if migrates {
+		switch strings.TrimSpace(enabled.String()) {
+		case "enabled":
+			if err := command(ctx, io.Discard, stderr, "systemctl", "reenable", unit); err != nil {
+				return err
+			}
+		case "enabled-runtime":
+			if err := command(ctx, io.Discard, stderr, "systemctl", "--runtime", "reenable", unit); err != nil {
+				return err
+			}
+		}
 		if err := os.Remove(legacy); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
