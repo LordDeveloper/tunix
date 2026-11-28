@@ -30,11 +30,22 @@ func main() {
 }
 
 func command(ctx context.Context, args []string, stdout io.Writer) error {
-	usage := errors.New("usage: tunix run -c server.yaml | tunix join '<link>'")
+	usage := errors.New("usage: tunix run -c server.yaml | tunix join '<link>' | tunix update | tunix version")
 	if len(args) == 0 {
 		return usage
 	}
 	switch args[0] {
+	case "version":
+		if len(args) != 1 {
+			return usage
+		}
+		_, err := fmt.Fprintln(stdout, buildVersion)
+		return err
+	case "update":
+		if len(args) != 1 {
+			return usage
+		}
+		return selfUpdate(ctx, stdout)
 	case "run":
 		flags := flag.NewFlagSet("run", flag.ContinueOnError)
 		flags.SetOutput(io.Discard)

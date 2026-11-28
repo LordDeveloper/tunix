@@ -20,6 +20,23 @@ On successful startup, stdout contains one `tunix://…` link. Transfer it priva
 
 Replace `<link>` with the entire link. It contains a bearer credential. Keep it out of shared logs, shell history and tickets. Where other users can inspect process arguments, use a dedicated account or host. Client reconnects use bounded backoff with jitter. The server allows one authenticated session. SIGINT and SIGTERM stop either process.
 
+### Install and update on Linux
+
+For Linux amd64 and arm64, GitHub Actions tests and builds every branch push and pull request. The latest successful build on `master` is published with its SHA-256 manifest.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/LordDeveloper/tunix/master/install.sh | sh
+```
+
+The installer needs `curl`, `sha256sum`, and standard Linux shell utilities. It installs into `~/.local/bin` for an ordinary user, or `/usr/local/bin` for root. Add the installation directory to `PATH`, or set `TUNIX_INSTALL_DIR` to select another location.
+
+```sh
+tunix version
+tunix update
+```
+
+Run the update with an account that can write to the executable's directory. It checks GitHub's latest release, verifies the binary's SHA-256 checksum, and replaces the file atomically. Restart any running server or client afterward. A replacement binary needs any file capabilities, such as `CAP_NET_BIND_SERVICE`, reapplied if your setup uses them.
+
 ### Dedicated TCP connections over WSS
 
 Replace `tunnel.example.com` with the public hostname or IP. The example uses an automatically generated certificate pinned by the join link.
@@ -150,6 +167,20 @@ The server creates `join.key` and, in auto mode, `identity.pem` in the private s
 In `tcp` mode, each forwarded TCP flow gets its own authenticated reverse connection. A new handshake adds setup latency, and loss on one data connection doesn't block the others. In `tcpmux` mode, yamux opens a logical stream for each flow on a shared authenticated connection. This avoids per-flow TLS and WSS handshakes. TCP retransmissions on the shared carrier can delay multiple streams. Both modes use a separate control connection. UDP uses a separate data connection in `tcp` and a dedicated stream in `tcpmux`.
 
 UDP reply routing uses the forwarder and the original sender address and port. The backend sees traffic from the client machine's local UDP socket. This application-level relay does not preserve the original source tuple for transparent IPsec or L2TP gateway operation. UDP can be delayed by TCP retransmissions, and capacity or expiry can drop datagrams. Payloads up to 65,507 bytes are supported. Tunix does not create TUN devices or route IP traffic. When no client is online, TCP is closed promptly and UDP is counted and discarded.
+
+#### L2TP/IPsec and multiple devices
+
+For an IPsec backend that supports NAT Traversal (NAT-T) and multiple peers behind the same translated address, forward IKE and NAT-T to the same backend. The example assumes the backend listens on the client machine's IPv4 loopback. Substitute the actual backend address if needed.
+
+```yaml
+forwarders:
+  - "udp://500=500"
+  - "udp://4500=4500"
+```
+
+Permit UDP 500 and 4500 on the public server firewall. L2TP protected by IPsec travels inside the IPsec payload. Leave UDP 1701 private for this setup. The UDP relay keeps independent backend sockets for different senders, including devices sharing a public IP with distinct source ports. Tests exercise six concurrent senders across both forwarding rules and verify distinct backend source tuples.
+
+Tunix creates no network interface and assigns no local tunnel IPv4 address. `127.0.0.1` is only an existing backend destination. Native ESP (IP protocol 50) requires an IP-layer path. NAT-T-encapsulated ESP can pass through UDP 4500, but whether multiple IPsec/L2TP sessions can connect depends on how the backend handles IKE identities and overlapping IPsec policies behind one translated address. The tunix tests verify UDP forwarding and isolation. They do not negotiate real IPsec sessions.
 
 Startup logs on stderr identify `transport`, `carrier`, `certificate_mode` and each forwarding mapping. Session transitions, retry events and cumulative counters are also logged on stderr. Set `TUNIX_LOG_LEVEL=debug` for per-flow pairing and backend dial latencies, slow writes of at least 50 ms, rejected authentication and Linux physical carrier TCP statistics, when the underlying socket is available. TCP RTT is reported in microseconds, and retransmissions are the kernel counter delta across the carrier's lifetime. The delta does not measure a packet loss percentage. The default log level emits periodic aggregate counters every 30 seconds. Queue and UDP association limits bound work even while a carrier is backpressured.
 

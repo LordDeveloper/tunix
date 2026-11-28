@@ -1,0 +1,81 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestInstallLatest(t *testing.T) {
+	tag := "build-" + strings.Repeat("a", 40)
+	const asset = "tunix-linux-amd64"
+	const binary = "new binary"
+	for _, scenario := range []string{"valid", "invalid checksum", "already current"} {
+		t.Run(scenario, func(t *testing.T) {
+			requests := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/latest":
+					fmt.Fprintf(w, `{"tag_name":%q}`, tag)
+				case "/" + tag + "/SHA256SUMS":
+					requests++
+					b := binary
+					if scenario == "invalid checksum" {
+						b = "tampered"
+					}
+					fmt.Fprintf(w, "%x  %s\n", sha256.Sum256([]byte(b)), asset)
+				case "/" + tag + "/" + asset:
+					requests++
+					fmt.Fprint(w, binary)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+			dir := t.TempDir()
+			path := filepath.Join(dir, "tunix")
+			if err := os.WriteFile(path, []byte("old"), 0750); err != nil {
+				t.Fatal(err)
+			}
+			current := "dev"
+			if scenario == "already current" {
+				current = tag
+			}
+			gotTag, changed, err := installLatest(context.Background(), srv.Client(), srv.URL+"/latest", srv.URL, "amd64", current, path)
+			if (err != nil) != (scenario == "invalid checksum") || changed != (scenario == "valid") {
+				t.Fatalf("result: %q %v %v", gotTag, changed, err)
+			}
+			if err == nil && gotTag != tag {
+				t.Fatalf("version %q", gotTag)
+			}
+			if scenario == "already current" && requests != 0 {
+				t.Fatalf("downloaded unchanged release")
+			}
+			bytes, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := "old"
+			if changed {
+				want = binary
+			}
+			if string(bytes) != want {
+				t.Fatalf("binary after update: %q", bytes)
+			}
+			fi, err := os.Stat(path)
+			if err != nil || fi.Mode().Perm() != 0750 {
+				t.Fatalf("permissions after update: %v %v", fi, err)
+			}
+			entries, err := os.ReadDir(dir)
+			if err != nil || len(entries) != 1 {
+				t.Fatalf("stray temporary files: %v %v", entries, err)
+			}
+		})
+	}
+}

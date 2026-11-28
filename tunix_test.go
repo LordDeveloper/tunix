@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"strings"
 	"sync"
@@ -241,7 +242,7 @@ func TestTransportMatrix(t *testing.T) {
 					t.Fatalf("PROXY payload %x: %v", got, err)
 				}
 				var clients []*net.UDPConn
-				for range 2 {
+				for range 6 {
 					c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 					if err != nil {
 						t.Fatal(err)
@@ -273,7 +274,7 @@ func TestTransportMatrix(t *testing.T) {
 						seen[b[2]] = true
 					}
 				}
-				eventually(t, func() bool { return srv.stats.associations.Load() == 0 && srv.stats.udpTimeout.Load() >= 4 })
+				eventually(t, func() bool { return srv.stats.associations.Load() == 0 && srv.stats.udpTimeout.Load() >= 12 })
 				cancel()
 				waitDone(t, func() { <-done })
 				eventually(t, func() bool { srv.mu.Lock(); defer srv.mu.Unlock(); return srv.session == nil })
@@ -484,5 +485,87 @@ func TestClientAutomaticallyReconnects(t *testing.T) {
 	reply, _, err := request(fwd, payload)
 	if err != nil || !bytes.Equal(payload, reply) {
 		t.Fatalf("reconnected reply %q: %v", reply, err)
+	}
+}
+
+// These fixtures exercise UDP socket identity and NAT-T wire payloads with
+// clients sharing one IP address. They do not negotiate an IPsec SA.
+func TestNATTMultiplePeers(t *testing.T) {
+	for _, mode := range []string{"tcp", "tcpmux"} {
+		t.Run(mode, func(t *testing.T) {
+			const peers = 6
+			type datagram struct {
+				socket, peer int
+				src          netip.AddrPort
+			}
+			inbound := make(chan datagram, peers*2)
+			ports := []string{freePort(t), freePort(t)}
+			var mappings []string
+			for index, port := range ports {
+				backend, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				mappings = append(mappings, "udp://"+port+"="+backend.LocalAddr().String())
+				done := make(chan struct{})
+				t.Cleanup(func() { backend.Close(); <-done })
+				go func() {
+					defer close(done)
+					var buf [1500]byte
+					for {
+						n, src, err := backend.ReadFromUDPAddrPort(buf[:])
+						if err != nil {
+							return
+						}
+						inbound <- datagram{index, int(buf[n-1]), src}
+						backend.WriteToUDPAddrPort(buf[:n], src)
+					}
+				}()
+			}
+			srv := startFixture(t, fixture(t, mode, "tls", mappings...))
+			startClient(t, srv)
+			var group sync.WaitGroup
+			for id := range peers {
+				group.Go(func() {
+					c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					defer c.Close()
+					c.SetDeadline(time.Now().Add(2 * time.Second))
+					payloads := [][]byte{{0x11, 0x22, 0x33, byte(id)}, {0, 0, 0, 0, 0xab, 0xcd, byte(id)}}
+					for idx, payload := range payloads {
+						dst, err := netip.ParseAddrPort("127.0.0.1:" + ports[idx])
+						if err != nil {
+							t.Error(err)
+							return
+						}
+						if _, err = c.WriteToUDPAddrPort(payload, dst); err != nil {
+							t.Error(err)
+							return
+						}
+						var reply [32]byte
+						n, src, err := c.ReadFromUDPAddrPort(reply[:])
+						if err != nil || src != dst || !bytes.Equal(payload, reply[:n]) {
+							t.Errorf("peer %d, rule %d: reply %x from %s (%v)", id, idx, reply[:n], src, err)
+							return
+						}
+					}
+				})
+			}
+			group.Wait()
+			seen := [2]map[netip.AddrPort]int{make(map[netip.AddrPort]int), make(map[netip.AddrPort]int)}
+			for len(inbound) > 0 {
+				p := <-inbound
+				if previous, ok := seen[p.socket][p.src]; ok {
+					t.Errorf("peers %d and %d share backend tuple %s on rule %d", previous, p.peer, p.src, p.socket)
+				}
+				seen[p.socket][p.src] = p.peer
+			}
+			if len(seen[0]) != peers || len(seen[1]) != peers {
+				t.Fatalf("backend association counts: %d, %d", len(seen[0]), len(seen[1]))
+			}
+		})
 	}
 }
