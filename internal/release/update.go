@@ -1,4 +1,4 @@
-package main
+package release
 
 import (
 	"bufio"
@@ -18,15 +18,13 @@ import (
 	"time"
 )
 
-var buildVersion = "dev"
-
 const releaseAPI = "https://api.github.com/repos/LordDeveloper/tunix/releases/latest"
 const releaseDownloads = "https://github.com/LordDeveloper/tunix/releases/download"
 const maxBinary = 64 << 20
 
 var releaseTag = regexp.MustCompile(`^build-[a-f0-9]{40}$`)
 
-func selfUpdate(ctx context.Context, stdout io.Writer) error {
+func Update(ctx context.Context, stdout io.Writer, version string) error {
 	if runtime.GOOS != "linux" || (runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64") {
 		return errors.New("self-update supports Linux amd64 and arm64")
 	}
@@ -47,7 +45,7 @@ func selfUpdate(ctx context.Context, stdout io.Writer) error {
 			return nil
 		},
 	}
-	tag, changed, err := installLatest(ctx, client, releaseAPI, releaseDownloads, runtime.GOARCH, buildVersion, path)
+	tag, changed, err := installLatest(ctx, client, releaseAPI, releaseDownloads, runtime.GOARCH, version, path)
 	if err != nil {
 		return err
 	}

@@ -1,4 +1,4 @@
-package main
+package tunnel
 
 import (
 	"errors"
@@ -37,6 +37,7 @@ type Settings struct {
 	UDPIdle    time.Duration `yaml:"udp_idle"`
 	MaxFlows   int           `yaml:"max_flows"`
 	MaxUDP     int           `yaml:"max_udp_associations"`
+	CertDir    string        `yaml:"-"`
 	Rules      []Rule        `yaml:"-"`
 }
 

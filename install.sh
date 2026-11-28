@@ -7,12 +7,16 @@ case "$(uname -s):$(uname -m)" in
   *) printf '%s\n' 'tunix installer supports Linux amd64 and arm64' >&2; exit 1 ;;
 esac
 
-if [ "$(id -u)" -eq 0 ]; then
-  default_dir=/usr/local/bin
+if [ -n "${TUNIX_INSTALL_DIR:-}" ]; then
+  dir=$TUNIX_INSTALL_DIR
 else
-  default_dir="$HOME/.local/bin"
+  if [ "$(id -u)" -ne 0 ]; then
+    printf '%s\n' 'Run the system installer as root (for example, pipe it into sudo sh).' >&2
+    exit 1
+  fi
+  dir=/usr/local/bin
+  install -d -m 0700 /etc/tunix /etc/tunix/tunnels
 fi
-dir=${TUNIX_INSTALL_DIR:-"$default_dir"}
 mkdir -p -- "$dir"
 stage=$(mktemp -d -- "$dir/.tunix-install.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT

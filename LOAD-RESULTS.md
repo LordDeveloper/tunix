@@ -3,7 +3,7 @@
 Measured 29 November 2026. Reproduce with:
 
 ```sh
-TUNIX_LOAD=1 go test -count=1 -run '^TestLoad$' -v -timeout 120s
+TUNIX_LOAD=1 go test -count=1 -run '^TestLoad$' -v -timeout 120s ./internal/tunnel
 ```
 
 The Linux 6.18.57 amd64 runner used Go 1.25.7 on an Intel Xeon Platinum 8573C. The process saw three CPUs, with a two-CPU cgroup quota and `GOMAXPROCS=2`. The memory limit was 8 GiB. All components ran on 127.0.0.1 in the same test process. Tunix used pinned TLS 1.3, a 250 ms control heartbeat and 10-second UDP idle expiry. Other tunix settings used their defaults. The direct TCP baseline was a plain Go TCP forwarder with half-close.

@@ -1,0 +1,234 @@
+package cli
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strconv"
+	"strings"
+
+	"golang.org/x/sys/unix"
+	"golang.org/x/term"
+)
+
+type screen struct {
+	app      *App
+	input    *bufio.Reader
+	terminal *os.File
+}
+
+func (a *App) menu(ctx context.Context) error {
+	s := screen{app: a, input: bufio.NewReader(a.in)}
+	in, inOK := a.in.(*os.File)
+	out, outOK := a.out.(*os.File)
+	if inOK && outOK && term.IsTerminal(int(in.Fd())) && term.IsTerminal(int(out.Fd())) && os.Getenv("TERM") != "dumb" {
+		s.terminal = in
+	}
+	for ctx.Err() == nil {
+		choice, err := s.choose(ctx, "Main menu", []string{"Manage Tunnels", "Create Tunnel", "Update", "Exit"})
+		if errors.Is(err, io.EOF) || errors.Is(err, context.Canceled) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		switch choice {
+		case 0:
+			err = s.manage(ctx)
+			if errors.Is(err, io.EOF) || errors.Is(err, context.Canceled) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+		case 1:
+			var name string
+			name, err = s.prompt(ctx, "Tunnel name")
+			if err == nil && name != "" {
+				err = a.Run(ctx, []string{"create", name})
+			}
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			s.result(ctx, err)
+		case 2:
+			err = a.Run(ctx, []string{"update"})
+			s.result(ctx, err)
+			if err == nil {
+				return nil
+			}
+		default:
+			return nil
+		}
+	}
+	return nil
+}
+
+func (s screen) manage(ctx context.Context) error {
+	names, err := s.app.store.List()
+	if err != nil {
+		s.result(ctx, err)
+		return nil
+	}
+	if len(names) == 0 {
+		fmt.Fprintln(s.app.out, "No managed tunnels. Use Create Tunnel to add one.")
+		s.result(ctx, nil)
+		return nil
+	}
+	for ctx.Err() == nil {
+		selected, err := s.choose(ctx, "Manage Tunnels", append(names, "Back"))
+		if errors.Is(err, io.EOF) || errors.Is(err, context.Canceled) {
+			return err
+		}
+		if err != nil {
+			return err
+		}
+		if selected < 0 || selected == len(names) {
+			return nil
+		}
+		if err := s.manageTunnel(ctx, names[selected]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s screen) manageTunnel(ctx context.Context, name string) error {
+	options := []string{"Start", "Stop", "Status", "Show Join Link", "Generate TLS", "Show Config Path", "Back"}
+	commands := []string{"start", "stop", "status", "link"}
+	for ctx.Err() == nil {
+		choice, err := s.choose(ctx, "Tunnel "+name, options)
+		if err != nil {
+			return err
+		}
+		switch {
+		case choice >= 0 && choice < len(commands):
+			err = s.app.Run(ctx, []string{commands[choice], name})
+		case choice == 4:
+			err = s.app.Run(ctx, []string{"tls", "generate", name})
+		case choice == 5:
+			t, openErr := s.app.store.Open(name)
+			err = openErr
+			if err == nil {
+				fmt.Fprintln(s.app.out, t.Config)
+			}
+		default:
+			return nil
+		}
+		s.result(ctx, err)
+	}
+	return nil
+}
+
+func (s screen) result(ctx context.Context, err error) {
+	if err != nil {
+		fmt.Fprintln(s.app.errOut, err)
+	}
+	if s.terminal != nil {
+		s.prompt(ctx, "Press Enter to continue")
+	}
+}
+
+func (s screen) prompt(ctx context.Context, label string) (string, error) {
+	fmt.Fprintf(s.app.out, "%s: ", label)
+	if err := s.awaitInput(ctx); err != nil {
+		return "", err
+	}
+	line, err := s.input.ReadString('\n')
+	return strings.TrimSpace(line), err
+}
+
+func (s screen) awaitInput(ctx context.Context) error {
+	if s.terminal == nil || s.input.Buffered() != 0 {
+		return ctx.Err()
+	}
+	poll := []unix.PollFd{{Fd: int32(s.terminal.Fd()), Events: unix.POLLIN}}
+	for ctx.Err() == nil {
+		n, err := unix.Poll(poll, 150)
+		if err == unix.EINTR {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if n != 0 {
+			return nil
+		}
+	}
+	return ctx.Err()
+}
+
+func (s screen) choose(ctx context.Context, title string, choices []string) (int, error) {
+	if s.terminal == nil {
+		return s.numbered(ctx, title, choices)
+	}
+	old, err := term.MakeRaw(int(s.terminal.Fd()))
+	if err != nil {
+		return -1, err
+	}
+	defer term.Restore(int(s.terminal.Fd()), old)
+	index := 0
+	for {
+		fmt.Fprintf(s.app.out, "\x1b[2J\x1b[H\x1b[1;36m╭─ T U N I X ─╮\x1b[0m\r\nVersion %s\r\n\r\n%s\r\n\r\n", s.app.version, title)
+		for i, item := range choices {
+			if i == index {
+				fmt.Fprintf(s.app.out, "\x1b[30;46m › %s \x1b[0m\r\n", item)
+			} else {
+				fmt.Fprintf(s.app.out, "   %s\r\n", item)
+			}
+		}
+		fmt.Fprint(s.app.out, "\r\n↑/↓  Move   Enter  Select   q  Back/Exit\r\n")
+		if err := s.awaitInput(ctx); err != nil {
+			return -1, err
+		}
+		key, err := s.input.ReadByte()
+		if err != nil {
+			return -1, err
+		}
+		switch key {
+		case '\r', '\n':
+			return index, nil
+		case 'q', 3, 4:
+			return -1, nil
+		case 'k':
+			index = (index + len(choices) - 1) % len(choices)
+		case 'j':
+			index = (index + 1) % len(choices)
+		case 27:
+			if s.input.Buffered() >= 2 {
+				seq, _ := s.input.Peek(2)
+				if seq[0] == '[' {
+					s.input.Discard(2)
+					if seq[1] == 'A' {
+						index = (index + len(choices) - 1) % len(choices)
+					}
+					if seq[1] == 'B' {
+						index = (index + 1) % len(choices)
+					}
+				}
+			}
+		}
+	}
+}
+
+func (s screen) numbered(ctx context.Context, title string, choices []string) (int, error) {
+	fmt.Fprintf(s.app.out, "\nTUNIX %s\n%s\n", s.app.version, title)
+	for i, item := range choices {
+		fmt.Fprintf(s.app.out, "%d) %s\n", i+1, item)
+	}
+	for {
+		value, err := s.prompt(ctx, "Select a number or q")
+		if err != nil {
+			return -1, err
+		}
+		if value == "q" {
+			return -1, nil
+		}
+		if n, err := strconv.Atoi(value); err == nil && n > 0 && n <= len(choices) {
+			return n - 1, nil
+		}
+	}
+}

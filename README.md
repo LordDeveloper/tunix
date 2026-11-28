@@ -1,13 +1,13 @@
 # tunix
 
-Tunix forwards public TCP connections and UDP datagrams to services reachable from a single client. Run the server where public traffic arrives. Run the client where the destination services are reachable. The client initiates all carrier connections and gets its configuration from the join link.
+Tunix forwards public TCP connections and UDP datagrams to services reachable from one client per tunnel. Each named tunnel runs in its own server process. Run the server where public traffic arrives. Run the client where the destination services are reachable. The client initiates all carrier connections and gets its configuration from the join link.
 
 ## Build and run
 
 Requires Go 1.25 or later.
 
 ```sh
-go build -o tunix .
+go build -o tunix ./cmd/tunix
 go test ./...
 ./tunix run -c ./server.yaml
 ```
@@ -18,24 +18,76 @@ On successful startup, stdout contains one `tunix://…` link. Transfer it priva
 ./tunix join '<link>'
 ```
 
-Replace `<link>` with the entire link. It contains a bearer credential. Keep it out of shared logs, shell history and tickets. Where other users can inspect process arguments, use a dedicated account or host. Client reconnects use bounded backoff with jitter. The server allows one authenticated session. SIGINT and SIGTERM stop either process.
+Replace `<link>` with the entire link. It contains a bearer credential. Keep it out of shared logs, shell history and tickets. Where other users can inspect process arguments, use a dedicated account or host. Client reconnects use bounded backoff with jitter. Each tunnel allows one authenticated session. SIGINT and SIGTERM stop either process.
 
 ### Install and update on Linux
 
 For Linux amd64 and arm64, GitHub Actions tests and builds every branch push and pull request. The latest successful build on `master` is published with its SHA-256 manifest.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/LordDeveloper/tunix/master/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/LordDeveloper/tunix/master/install.sh | sudo sh
 ```
 
-The installer needs `curl`, `sha256sum`, and standard Linux shell utilities. It installs into `~/.local/bin` for an ordinary user, or `/usr/local/bin` for root. Add the installation directory to `PATH`, or set `TUNIX_INSTALL_DIR` to select another location.
+The installer uses `curl`, `sha256sum`, and standard Linux shell utilities. The system install places the binary at `/usr/local/bin/tunix` and creates the private `/etc/tunix/tunnels` directory. Run the installer with `sh` directly when already logged in as root.
 
 ```sh
 tunix version
-tunix update
+sudo tunix update
 ```
 
 Run the update with an account that can write to the executable's directory. It checks GitHub's latest release, verifies the binary's SHA-256 checksum, and replaces the file atomically. Restart any running server or client afterward. A replacement binary needs any file capabilities, such as `CAP_NET_BIND_SERVICE`, reapplied if your setup uses them.
+
+### Manage named tunnels
+
+Run `sudo tunix` to open the terminal menu. It displays the installed version and offers **Manage Tunnels**, **Create Tunnel**, and **Update**. Use the arrow keys and Enter to navigate. A numbered menu is available for plain terminals.
+
+The same operations are available from the command line:
+
+```sh
+sudo tunix create office
+sudo tunix create backup
+sudo tunix list
+sudoedit /etc/tunix/tunnels/office/server.yaml
+sudo tunix start office
+sudo tunix status office
+sudo tunix link office
+sudo tunix stop office
+```
+
+Set `advertise` and the forwarding destinations before starting a remote deployment. New tunnels are given TCP ports distinct from those in valid managed configuration files. Choose different carrier and forwarding bind addresses or ports for concurrent tunnels, including services managed outside tunix. Copy the output of `tunix link office` privately to the matching client and use `tunix join '<link>'`.
+
+The start, stop, and status commands use transient services on systemd (240 or newer). View diagnostics with `sudo journalctl -u tunix-office.service`. Services started this way run until stopped or rebooted. For a foreground process, use `sudo tunix run office`, which emits the link directly to stdout. An existing standalone config can still be run with `tunix run -c ./server.yaml`.
+
+```text
+/etc/tunix/
+└── tunnels/
+    └── office/
+        ├── server.yaml
+        ├── certificates/
+        │   └── identity.pem
+        ├── state/
+        │   └── join.key
+        └── runtime/
+            └── join.link
+```
+
+The pinned PEM is created with the tunnel. The join credential is created on first startup and the service writes its join link to a private file. For named tunnels, tunix keeps the state under the tunnel's own directory. In public-certificate mode, put the PEM files under `certificates/` and reference them relative to `server.yaml`, for example `certificates/fullchain.pem` and `certificates/privkey.pem`.
+
+### Generate a TLS certificate
+
+```sh
+sudo tunix tls generate office
+```
+
+This creates the pinned TLS identity if missing, then prints its SHA-256 fingerprint. To replace it, stop the tunnel, run `sudo tunix tls generate office --rotate`, start it again, and deliver the new join link to the client. To use a publicly trusted certificate, provision it in `certificates/` and select `carrier.certificate: public`.
+
+### Source layout
+
+- `cmd/tunix` is the binary entry point.
+- `internal/cli` holds the command dispatcher and terminal menu.
+- `internal/manager` manages named configurations and systemd services.
+- `internal/tunnel` contains the forwarding protocol and transports.
+- `internal/release` handles checksum-verified updates.
 
 ### Dedicated TCP connections over WSS
 
@@ -156,10 +208,10 @@ This example assumes tunix also serves a certificate trusted by nginx for `tunne
 
 ### Identity and rotation
 
-The server creates `join.key` and, in auto mode, `identity.pem` in the private state directory. The latter contains the generated leaf and private key. The join link carries the fingerprint and 256-bit credential. In auto mode, the client verifies the exact SHA-256 leaf fingerprint and certificate validity period before sending its credential. In public mode, it verifies the certificate chain and advertised hostname with system trust.
+For standalone configurations, the server creates `join.key` and, in auto mode, `identity.pem` in the private state directory. Named configurations use the separate state and certificate directories shown above. The latter contains the generated leaf and private key. The join link carries the fingerprint and 256-bit credential. In auto mode, the client verifies the exact SHA-256 leaf fingerprint and certificate validity period before sending its credential. In public mode, it verifies the certificate chain and advertised hostname with system trust.
 
 - To revoke a link, stop the server, remove `join.key` from its state directory, restart, and distribute the new link privately.
-- To rotate an automatic certificate, stop the server, remove `identity.pem`, restart, and distribute the link with the new fingerprint. Automatic certificates expire after approximately one year.
+- To rotate an automatic certificate for a named tunnel, use `tls generate NAME --rotate` while it is stopped. For a standalone server, stop it and remove `identity.pem` before restarting. Distribute the new link in both cases. Automatic certificates expire after approximately one year.
 - To renew a publicly trusted certificate, update the PEM files on the endpoint and restart or reload the component serving them. A renewal for the same advertised hostname does not require a new link unless the join credential or endpoint settings change.
 
 ### Transport and diagnostics
@@ -187,7 +239,7 @@ Startup logs on stderr identify `transport`, `carrier`, `certificate_mode` and e
 ### Loopback load test
 
 ```sh
-TUNIX_LOAD=1 go test -count=1 -run '^TestLoad$' -v -timeout 120s
+TUNIX_LOAD=1 go test -count=1 -run '^TestLoad$' -v -timeout 120s ./internal/tunnel
 ```
 
 The test compares unencrypted direct TCP forwarding with both tunix transports over pinned TLS. Each of three trials per mode runs four simultaneous bulk upload streams and 16 workers that repeatedly open a TCP connection, send 64 bytes, half-close, and validate the reply. It measures bytes reaching the bulk backends during a three-second window and nearest-rank request latency percentiles. Each trial then sends 1,000 numbered UDP probes at roughly 1,000/s and counts unique replies separately. The baseline UDP probes contact the UDP backend directly. See [LOAD-RESULTS.md](LOAD-RESULTS.md) for the measured results and limitations.

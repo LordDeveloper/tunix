@@ -1,0 +1,105 @@
+package tunnel
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"path/filepath"
+	"strings"
+)
+
+// Layout holds private storage for a managed tunnel.
+type Layout struct {
+	State        string
+	Certificates string
+}
+
+func Run(ctx context.Context, config string, layout Layout, stdout io.Writer) error {
+	cfg, err := loadConfig(config)
+	if err != nil {
+		return err
+	}
+	if layout.State != "" {
+		cfg.StateDir = layout.State
+		cfg.CertDir = layout.Certificates
+		if cfg.Carrier.Certificate == "public" {
+			cfg.Carrier.CertFile, err = localCertificate(config, layout.Certificates, cfg.Carrier.CertFile)
+			if err != nil {
+				return fmt.Errorf("carrier.cert_file: %w", err)
+			}
+			cfg.Carrier.KeyFile, err = localCertificate(config, layout.Certificates, cfg.Carrier.KeyFile)
+			if err != nil {
+				return fmt.Errorf("carrier.key_file: %w", err)
+			}
+		}
+	}
+	srv, err := bindServer(cfg)
+	if err != nil {
+		return err
+	}
+	slog.Info("server ready", "listen", cfg.Listen, "transport", cfg.Transport, "carrier", cfg.Carrier.Type, "certificate_mode", cfg.Carrier.Certificate)
+	for _, r := range cfg.Rules {
+		slog.Info("forwarder ready", "network", r.Network, "rule", r.Port, "destination", r.Target, "proxy_v2", r.Proxy)
+	}
+	if _, err = fmt.Fprintln(stdout, srv.join.link()); err != nil {
+		srv.closeListeners()
+		return err
+	}
+	srv.start(ctx)
+	<-ctx.Done()
+	srv.stop()
+	srv.stats.report(cfg.Transport, "server", 0, 0, 0)
+	return nil
+}
+
+func localCertificate(config, directory, value string) (string, error) {
+	if !filepath.IsAbs(value) {
+		value = filepath.Join(filepath.Dir(config), value)
+	}
+	root, err := filepath.EvalSymlinks(directory)
+	if err != nil {
+		return "", err
+	}
+	target, err := filepath.EvalSymlinks(value)
+	if err != nil {
+		return "", err
+	}
+	rel, err := filepath.Rel(root, target)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("must resolve inside %s", directory)
+	}
+	return target, nil
+}
+
+func Connect(ctx context.Context, link string) error {
+	j, err := decodeJoin(link)
+	if err != nil {
+		return err
+	}
+	return runClient(ctx, j)
+}
+
+// TCPPorts reports the TCP ports reserved by a configuration.
+func TCPPorts(path string) ([]string, error) {
+	c, err := loadConfig(path)
+	if err != nil {
+		return nil, err
+	}
+	_, p, err := net.SplitHostPort(c.Listen)
+	if err != nil {
+		return nil, err
+	}
+	p, err = port(p)
+	if err != nil {
+		return nil, err
+	}
+	ports := []string{p}
+	for _, r := range c.Rules {
+		if r.Network == "tcp" {
+			ports = append(ports, r.Port)
+		}
+	}
+	return ports, nil
+}

@@ -1,4 +1,4 @@
-package main
+package tunnel
 
 import (
 	"bytes"
@@ -92,9 +92,16 @@ func persistent(dir, name string, generate func() ([]byte, error)) ([]byte, erro
 	if err != nil {
 		return nil, err
 	}
+	if err = writePrivateFile(dir, path, b, false); err != nil && !errors.Is(err, os.ErrExist) {
+		return nil, err
+	}
+	return read()
+}
+
+func writePrivateFile(dir, path string, b []byte, replace bool) error {
 	tmp, err := os.CreateTemp(dir, ".tunix-")
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer os.Remove(tmp.Name())
 	_, err = tmp.Write(b)
@@ -103,15 +110,15 @@ func persistent(dir, name string, generate func() ([]byte, error)) ([]byte, erro
 	}
 	closeErr := tmp.Close()
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if closeErr != nil {
-		return nil, closeErr
+		return closeErr
 	}
-	if err = os.Link(tmp.Name(), path); err != nil && !errors.Is(err, os.ErrExist) {
-		return nil, err
+	if replace {
+		return os.Rename(tmp.Name(), path)
 	}
-	return read()
+	return os.Link(tmp.Name(), path)
 }
 
 func generateIdentity() ([]byte, error) {
@@ -132,18 +139,69 @@ func generateIdentity() ([]byte, error) {
 	return append(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: priv})...), nil
 }
 
-func identity(c Settings) (Join, *tls.Config, error) {
-	j := Join{V: 1, Endpoint: c.Advertise, Transport: c.Transport, Carrier: c.Carrier.Type, Path: c.Carrier.Path}
-	if err := os.MkdirAll(c.StateDir, 0700); err != nil {
-		return j, nil, err
+func privateDirectory(dir string) error {
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
 	}
-	st, err := os.Lstat(c.StateDir)
+	st, err := os.Lstat(dir)
 	if err != nil {
-		return j, nil, err
+		return err
 	}
 	if !st.IsDir() || st.Mode().Perm()&0077 != 0 {
-		return j, nil, errors.New("state_dir must be a private directory (0700)")
+		return fmt.Errorf("%s must be a private directory (0700)", dir)
 	}
+	return nil
+}
+
+func pinnedCertificate(dir string) (tls.Certificate, error) {
+	if err := privateDirectory(dir); err != nil {
+		return tls.Certificate{}, err
+	}
+	b, err := persistent(dir, "identity.pem", generateIdentity)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	return tls.X509KeyPair(b, b)
+}
+
+// GenerateTLS creates the pinned PEM identity if missing and returns its fingerprint.
+func GenerateTLS(dir string) (string, error) {
+	cert, err := pinnedCertificate(dir)
+	if err != nil {
+		return "", err
+	}
+	now := time.Now()
+	if now.Before(cert.Leaf.NotBefore) || now.After(cert.Leaf.NotAfter) {
+		return "", errors.New("existing certificate is outside its validity period")
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(cert.Certificate[0])), nil
+}
+
+// RotateTLS replaces the pinned certificate and private key together.
+func RotateTLS(dir string) (string, error) {
+	if err := privateDirectory(dir); err != nil {
+		return "", err
+	}
+	data, err := generateIdentity()
+	if err != nil {
+		return "", err
+	}
+	pair, err := tls.X509KeyPair(data, data)
+	if err != nil {
+		return "", err
+	}
+	if err := writePrivateFile(dir, filepath.Join(dir, "identity.pem"), data, true); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(pair.Certificate[0])), nil
+}
+
+func identity(c Settings) (Join, *tls.Config, error) {
+	j := Join{V: 1, Endpoint: c.Advertise, Transport: c.Transport, Carrier: c.Carrier.Type, Path: c.Carrier.Path}
+	if err := privateDirectory(c.StateDir); err != nil {
+		return j, nil, err
+	}
+	var err error
 	j.Key, err = persistent(c.StateDir, "join.key", func() ([]byte, error) { return randomBytes(32), nil })
 	if err != nil {
 		return j, nil, err
@@ -153,11 +211,11 @@ func identity(c Settings) (Join, *tls.Config, error) {
 	}
 	var pair tls.Certificate
 	if c.Carrier.Certificate == "auto" {
-		var b []byte
-		b, err = persistent(c.StateDir, "identity.pem", generateIdentity)
-		if err == nil {
-			pair, err = tls.X509KeyPair(b, b)
+		dir := c.CertDir
+		if dir == "" {
+			dir = c.StateDir
 		}
+		pair, err = pinnedCertificate(dir)
 	} else {
 		pair, err = tls.LoadX509KeyPair(c.Carrier.CertFile, c.Carrier.KeyFile)
 	}

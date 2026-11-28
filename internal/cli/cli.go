@@ -1,0 +1,125 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+
+	"github.com/LordDeveloper/tunix/internal/manager"
+	"github.com/LordDeveloper/tunix/internal/release"
+	"github.com/LordDeveloper/tunix/internal/tunnel"
+)
+
+var usage = errors.New("usage: tunix run NAME | tunix run -c server.yaml | tunix join '<link>' | tunix create NAME | tunix list | tunix start|stop|status|link NAME | tunix tls generate NAME [--rotate] | tunix update | tunix version")
+
+type App struct {
+	version     string
+	store       manager.Store
+	in          io.Reader
+	out, errOut io.Writer
+}
+
+func New(version string, in io.Reader, out, errOut io.Writer) *App {
+	return &App{version: version, store: manager.Store{Root: manager.DefaultRoot}, in: in, out: out, errOut: errOut}
+}
+func (a *App) Run(ctx context.Context, args []string) error {
+	if len(args) == 0 {
+		return a.menu(ctx)
+	}
+	switch args[0] {
+	case "version":
+		if len(args) != 1 {
+			return usage
+		}
+		_, err := fmt.Fprintln(a.out, a.version)
+		return err
+	case "update":
+		if len(args) != 1 {
+			return usage
+		}
+		return release.Update(ctx, a.out, a.version)
+	case "run":
+		if len(args) == 2 && args[1] != "" && args[1][0] != '-' {
+			t, err := a.store.Open(args[1])
+			if err != nil {
+				return err
+			}
+			return tunnel.Run(ctx, t.Config, t.Layout(), a.out)
+		}
+		flags := flag.NewFlagSet("run", flag.ContinueOnError)
+		flags.SetOutput(io.Discard)
+		path := flags.String("c", "", "server configuration")
+		if flags.Parse(args[1:]) != nil || *path == "" || flags.NArg() != 0 {
+			return usage
+		}
+		return tunnel.Run(ctx, *path, tunnel.Layout{}, a.out)
+	case "join":
+		if len(args) != 2 {
+			return usage
+		}
+		return tunnel.Connect(ctx, args[1])
+	case "create":
+		if len(args) != 2 {
+			return usage
+		}
+		t, err := a.store.Create(args[1])
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintf(a.out, "Created %s\nConfiguration: %s\nTLS identity: %s/identity.pem\n", t.Name, t.Config, t.Certificates)
+		return err
+	case "list":
+		if len(args) != 1 {
+			return usage
+		}
+		names, err := a.store.List()
+		if err != nil {
+			return err
+		}
+		for _, name := range names {
+			if _, err := fmt.Fprintln(a.out, name); err != nil {
+				return err
+			}
+		}
+		return nil
+	case "tls":
+		if (len(args) != 3 && (len(args) != 4 || args[3] != "--rotate")) || args[1] != "generate" {
+			return usage
+		}
+		t, err := a.store.Open(args[2])
+		if err != nil {
+			return err
+		}
+		generate := tunnel.GenerateTLS
+		if len(args) == 4 {
+			generate = tunnel.RotateTLS
+		}
+		fingerprint, err := generate(t.Certificates)
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintf(a.out, "TLS identity: %s/identity.pem\nSHA-256: %s\n", t.Certificates, fingerprint)
+		return err
+	case "start", "stop", "status", "link":
+		if len(args) != 2 {
+			return usage
+		}
+		t, err := a.store.Open(args[1])
+		if err != nil {
+			return err
+		}
+		if args[0] == "link" {
+			link, err := t.JoinLink()
+			if err != nil {
+				return err
+			}
+			_, err = fmt.Fprintln(a.out, link)
+			return err
+		}
+		return t.Service(ctx, args[0], a.out, a.errOut)
+	default:
+		return usage
+	}
+}
