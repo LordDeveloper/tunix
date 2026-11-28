@@ -13,29 +13,48 @@ import (
 // Layout holds private storage for a managed tunnel.
 type Layout struct {
 	Name         string
-	State        string
 	Certificates string
 }
 
-func Run(ctx context.Context, config string, layout Layout, stdout io.Writer) error {
+func configured(config string, layout Layout) (Settings, error) {
 	cfg, err := loadConfig(config)
 	if err != nil {
-		return err
+		return cfg, err
 	}
-	if layout.State != "" {
-		cfg.Name = layout.Name
-		cfg.StateDir = layout.State
-		cfg.CertDir = layout.Certificates
-		if cfg.Carrier.Certificate == "public" {
-			cfg.Carrier.CertFile, err = localCertificate(config, layout.Certificates, cfg.Carrier.CertFile)
-			if err != nil {
-				return fmt.Errorf("carrier.cert_file: %w", err)
-			}
-			cfg.Carrier.KeyFile, err = localCertificate(config, layout.Certificates, cfg.Carrier.KeyFile)
-			if err != nil {
-				return fmt.Errorf("carrier.key_file: %w", err)
-			}
+	cfg.CertDir = layout.Certificates
+	cfg.Name = layout.Name
+	if cfg.CertDir == "" {
+		cfg.CertDir = filepath.Join(filepath.Dir(config), "certificates")
+	}
+	if layout.Name != "" && cfg.Carrier.Certificate == "public" {
+		cfg.Carrier.CertFile, err = localCertificate(config, cfg.CertDir, cfg.Carrier.CertFile)
+		if err != nil {
+			return cfg, fmt.Errorf("carrier.cert_file: %w", err)
 		}
+		cfg.Carrier.KeyFile, err = localCertificate(config, cfg.CertDir, cfg.Carrier.KeyFile)
+		if err != nil {
+			return cfg, fmt.Errorf("carrier.key_file: %w", err)
+		}
+	}
+	return cfg, nil
+}
+
+func JoinLink(config string, layout Layout) (string, error) {
+	cfg, err := configured(config, layout)
+	if err != nil {
+		return "", err
+	}
+	j, _, err := identity(cfg)
+	if err != nil {
+		return "", err
+	}
+	return j.link(), nil
+}
+
+func Run(ctx context.Context, config string, layout Layout, stdout io.Writer, ready func() error) error {
+	cfg, err := configured(config, layout)
+	if err != nil {
+		return err
 	}
 	srv, err := bindServer(cfg)
 	if err != nil {
@@ -49,7 +68,16 @@ func Run(ctx context.Context, config string, layout Layout, stdout io.Writer) er
 		srv.closeListeners()
 		return err
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	srv.start(ctx)
+	if ready != nil {
+		if err := ready(); err != nil {
+			cancel()
+			srv.stop()
+			return err
+		}
+	}
 	<-ctx.Done()
 	srv.stop()
 	srv.stats.report(cfg.Transport, "server", 0, 0, 0)

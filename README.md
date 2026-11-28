@@ -12,7 +12,7 @@ go test ./...
 ./tunix run -c ./server.yaml
 ```
 
-On successful startup, stdout contains one `tunix://…` link. Transfer it privately to the client and run:
+On successful startup, stdout contains one Base64 join string. Transfer it privately to the client and run:
 
 ```sh
 ./tunix join '<link>'
@@ -22,7 +22,7 @@ Replace `<link>` with the entire link. It contains a bearer credential. Keep it 
 
 ### Install and update on Linux
 
-For Linux amd64 and arm64, GitHub Actions tests and builds every branch push and pull request. The latest successful build on `master` is published with its SHA-256 manifest.
+For Linux amd64 and arm64, GitHub Actions tests and builds every branch push and pull request. The latest successful build on `master` is published with its SHA-256 manifest and a semantic version. The first release is `v1.0.0`, and subsequent automatic releases increment the patch version.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/LordDeveloper/tunix/master/install.sh | sudo sh
@@ -34,6 +34,8 @@ The installer uses `curl`, `sha256sum`, and standard Linux shell utilities. The 
 tunix version
 sudo tunix update
 ```
+
+When upgrading from the older commit-named releases, rerun the installer once. Then stop and start existing managed servers, and join again using newly generated links. Remove the obsolete `state_dir` entry from older standalone YAML files. To keep an existing standalone pinned certificate, place its `identity.pem` in `certificates/` beside `server.yaml` before starting.
 
 Run the update with an account that can write to the executable's directory. It checks GitHub's latest release, verifies the binary's SHA-256 checksum, and replaces the file atomically. Restart any running server or client afterward. A replacement binary needs any file capabilities, such as `CAP_NET_BIND_SERVICE`, reapplied if your setup uses them.
 
@@ -62,18 +64,16 @@ Named tunnels use persistent systemd units on systemd 240 or newer. `create` reg
 /etc/tunix/
 └── tunnels/
     └── office/
-        ├── server.yaml           # Server host
-        ├── client.yaml           # Client host
-        ├── certificates/
-        │   └── identity.pem
-        ├── state/
-        │   └── join.key
-        └── runtime/
-            ├── join.link         # Server unit
-            └── tunix-*.service   # Registered unit
+        ├── server.yaml            # Server host
+        ├── client.yaml            # Client host
+        ├── tunix-*.service        # Registered unit
+        └── certificates/
+            └── identity.pem       # Pinned server certificate and key
 ```
 
-The pinned PEM is created with the tunnel. The join credential is created on first startup and the service writes its join link to a private file. For named tunnels, tunix keeps the state under the tunnel's own directory. In public-certificate mode, put the PEM files under `certificates/` and reference them relative to `server.yaml`, for example `certificates/fullchain.pem` and `certificates/privkey.pem`.
+The server computes the join string on demand with `tunix link NAME`. In public-certificate mode, put the PEM files under `certificates/` and reference them relative to `server.yaml`, for example `certificates/fullchain.pem` and `certificates/privkey.pem`.
+
+The join string is standard Base64 of a JSON object. It contains the format version, authentication data, and the name for a managed tunnel. Endpoint, transport, carrier and path are included when they differ from the default template. The client applies missing fields as `127.0.0.1:8443`, `tcp`, `wss`, and `/tunix` for WSS. Direct TLS uses no path.
 
 ### Generate a TLS certificate
 
@@ -99,7 +99,6 @@ Replace `tunnel.example.com` with the public hostname or IP. The example uses an
 listen: "0.0.0.0:443"
 advertise: "tunnel.example.com:443"
 transport: tcp
-state_dir: "./tunix-state"
 
 carrier:
   type: wss
@@ -119,7 +118,6 @@ forwarders:
 listen: "0.0.0.0:4443"
 advertise: "tunnel.example.com:4443"
 transport: tcpmux
-state_dir: "./tunix-state"
 
 carrier:
   type: tls
@@ -147,7 +145,6 @@ Use `tcp://PUBLIC[=DESTINATION][?pp=0|1]` or `udp://PUBLIC[=DESTINATION]`. A bar
 | `listen` | Required | Local carrier host and port. Wildcards are allowed. |
 | `advertise` | Required | Client-reachable host and port. Wildcards are rejected. |
 | `transport` | Required | `tcp` or `tcpmux`. |
-| `state_dir` | `./tunix-state` | Private identity directory, relative to the working directory if needed. |
 | `carrier.type` | Required | `tls` or `wss`, both using TLS 1.3. |
 | `carrier.path` | `/tunix` for WSS | Exact WebSocket upgrade path. Leave absent for TLS. |
 | `carrier.certificate` | `auto` | `auto` pins the generated certificate. `public` uses system trust on the client. |
@@ -173,7 +170,6 @@ Use the first server example with these carrier settings. Point the advertised h
 listen: "0.0.0.0:443"
 advertise: "tunnel.example.com:443"
 transport: tcp
-state_dir: "./tunix-state"
 carrier:
   type: wss
   path: "/tunix"
@@ -210,11 +206,10 @@ This example assumes tunix also serves a certificate trusted by nginx for `tunne
 
 ### Identity and rotation
 
-For standalone configurations, the server creates `join.key` and, in auto mode, `identity.pem` in the private state directory. Named configurations use the separate state and certificate directories shown above. The latter contains the generated leaf and private key. The join link carries the fingerprint and 256-bit credential. In auto mode, the client verifies the exact SHA-256 leaf fingerprint and certificate validity period before sending its credential. In public mode, it verifies the certificate chain and advertised hostname with system trust.
+Auto mode creates `certificates/identity.pem` next to the server configuration and verifies the exact leaf fingerprint and certificate validity period on the client. In public mode, the client verifies the certificate chain and advertised hostname with system trust. Tunix derives a per-tunnel join credential from the TLS private key, tunnel name and advertised endpoint.
 
-- To revoke a link, stop the server, remove `join.key` from its state directory, restart, and distribute the new link privately.
-- To rotate an automatic certificate for a named tunnel, use `tls generate NAME --rotate` while it is stopped. For a standalone server, stop it and remove `identity.pem` before restarting. Distribute the new link in both cases. Automatic certificates expire after approximately one year.
-- To renew a publicly trusted certificate, update the PEM files on the endpoint and restart or reload the component serving them. A renewal for the same advertised hostname does not require a new link unless the join credential or endpoint settings change.
+- To revoke a link, rotate the server's TLS private key and distribute the new join string after restarting. For a named tunnel using auto certificates, run `tunix tls generate NAME --rotate` while it is stopped. For a standalone auto server, move its old `identity.pem` aside before restarting.
+- To renew a publicly trusted certificate, update the PEM files on the endpoint and restart or reload the component serving them. If you change the private key used by tunix, generate and distribute a new join string.
 
 ### Transport and diagnostics
 

@@ -26,7 +26,7 @@ repo=https://github.com/LordDeveloper/tunix
 url=$(curl --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 60 \
   -fsSL -o /dev/null -w '%{url_effective}' "$repo/releases/latest")
 tag=${url#"$repo/releases/tag/"}
-if ! printf '%s\n' "$tag" | LC_ALL=C grep -Eq '^build-[a-f0-9]{40}$'; then
+if ! printf '%s\n' "$tag" | LC_ALL=C grep -Eq '^(build-[a-f0-9]{40}|v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))$'; then
   printf '%s\n' 'Unable to identify the latest tunix Linux release' >&2
   exit 1
 fi

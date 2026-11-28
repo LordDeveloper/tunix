@@ -22,7 +22,7 @@ const releaseAPI = "https://api.github.com/repos/LordDeveloper/tunix/releases/la
 const releaseDownloads = "https://github.com/LordDeveloper/tunix/releases/download"
 const maxBinary = 64 << 20
 
-var releaseTag = regexp.MustCompile(`^build-[a-f0-9]{40}$`)
+var releaseTag = regexp.MustCompile(`^(build-[a-f0-9]{40}|v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))$`)
 
 func Update(ctx context.Context, stdout io.Writer, version string) error {
 	if runtime.GOOS != "linux" || (runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64") {

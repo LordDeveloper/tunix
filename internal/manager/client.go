@@ -44,7 +44,7 @@ func (s Store) CacheClient(ctx context.Context, name string, data []byte) (Tunne
 			unlock()
 		}
 	}()
-	for _, p := range []string{t.Runtime, t.State, t.Certificates} {
+	for _, p := range []string{t.Certificates} {
 		if err = os.Mkdir(p, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 			return t, nil, err
 		}

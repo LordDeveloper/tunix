@@ -8,12 +8,11 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
 func TestInstallLatest(t *testing.T) {
-	tag := "build-" + strings.Repeat("a", 40)
+	tag := "v1.0.1"
 	const asset = "tunix-linux-amd64"
 	const binary = "new binary"
 	for _, scenario := range []string{"valid", "invalid checksum", "already current"} {

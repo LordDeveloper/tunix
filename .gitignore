@@ -1,4 +1,5 @@
 /tunix
 /tunix.exe
-/tunix-state/
+/certificates/
+/dist/
 *.test

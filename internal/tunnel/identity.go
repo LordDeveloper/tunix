@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -25,40 +26,82 @@ import (
 )
 
 type Join struct {
-	Name      string `json:"name,omitempty"`
 	V         int    `json:"v"`
-	Endpoint  string `json:"endpoint"`
-	Transport string `json:"transport"`
-	Carrier   string `json:"carrier"`
+	Name      string `json:"name,omitempty"`
+	Endpoint  string `json:"endpoint,omitempty"`
+	Transport string `json:"transport,omitempty"`
+	Carrier   string `json:"carrier,omitempty"`
 	Path      string `json:"path,omitempty"`
 	Pin       []byte `json:"pin,omitempty"`
 	Key       []byte `json:"key"`
 }
 
+const (
+	defaultEndpoint  = "127.0.0.1:8443"
+	defaultTransport = "tcp"
+	defaultCarrier   = "wss"
+	defaultPath      = "/tunix"
+)
+
 func (j Join) link() string {
+	if j.V == 2 {
+		if j.Endpoint == defaultEndpoint {
+			j.Endpoint = ""
+		}
+		if j.Transport == defaultTransport {
+			j.Transport = ""
+		}
+		if j.Carrier == defaultCarrier && j.Path == defaultPath {
+			j.Path = ""
+		}
+		if j.Carrier == defaultCarrier {
+			j.Carrier = ""
+		}
+	}
 	b, _ := json.Marshal(j)
-	return "tunix://" + base64.RawURLEncoding.EncodeToString(b)
+	if j.V == 1 {
+		return "tunix://" + base64.RawURLEncoding.EncodeToString(b)
+	}
+	return base64.StdEncoding.EncodeToString(b)
 }
 
 func decodeJoin(link string) (Join, error) {
 	var j Join
-	raw, ok := strings.CutPrefix(link, "tunix://")
+	raw, legacy := strings.CutPrefix(link, "tunix://")
 	invalid := errors.New("invalid or unsupported join link")
-	if !ok || len(raw) > 4096 {
+	if len(raw) > 4096 {
 		return j, invalid
 	}
-	b, err := base64.RawURLEncoding.DecodeString(raw)
+	encoding := base64.StdEncoding
+	if legacy {
+		encoding = base64.RawURLEncoding
+	}
+	b, err := encoding.DecodeString(raw)
 	if err != nil {
 		return j, invalid
 	}
 	d := json.NewDecoder(bytes.NewReader(b))
 	d.DisallowUnknownFields()
-	if d.Decode(&j) != nil || d.Decode(new(any)) != io.EOF || j.V != 1 || len(j.Key) != 32 ||
-		(len(j.Pin) != 0 && len(j.Pin) != 32) || endpoint(j.Endpoint, false) != nil ||
-		(j.Transport != "tcp" && j.Transport != "tcpmux") {
+	if d.Decode(&j) != nil || d.Decode(new(any)) != io.EOF || (legacy && j.V != 1) || (!legacy && j.V != 2) {
 		return Join{}, invalid
 	}
-	if (j.Carrier != "tls" && j.Carrier != "wss") || (j.Carrier == "tls" && j.Path != "") || (j.Carrier == "wss" && !validPath(j.Path)) {
+	if j.V == 2 {
+		if j.Endpoint == "" {
+			j.Endpoint = defaultEndpoint
+		}
+		if j.Transport == "" {
+			j.Transport = defaultTransport
+		}
+		if j.Carrier == "" {
+			j.Carrier = defaultCarrier
+		}
+		if j.Carrier == "wss" && j.Path == "" {
+			j.Path = defaultPath
+		}
+	}
+	if len(j.Key) != 32 || (len(j.Pin) != 0 && len(j.Pin) != 32) || endpoint(j.Endpoint, false) != nil ||
+		(j.Transport != "tcp" && j.Transport != "tcpmux") ||
+		(j.Carrier != "tls" && j.Carrier != "wss") || (j.Carrier == "tls" && j.Path != "") || (j.Carrier == "wss" && !validPath(j.Path)) {
 		return Join{}, invalid
 	}
 	return j, nil
@@ -72,7 +115,7 @@ func randomBytes(n int) []byte {
 
 func randomID() string { return base64.RawURLEncoding.EncodeToString(randomBytes(16)) }
 
-// Publish complete state files atomically and never replace an existing identity.
+// Publish complete identity files atomically and never replace an existing identity.
 func persistent(dir, name string, generate func() ([]byte, error)) ([]byte, error) {
 	path := filepath.Join(dir, name)
 	read := func() ([]byte, error) {
@@ -198,25 +241,11 @@ func RotateTLS(dir string) (string, error) {
 }
 
 func identity(c Settings) (Join, *tls.Config, error) {
-	j := Join{V: 1, Name: c.Name, Endpoint: c.Advertise, Transport: c.Transport, Carrier: c.Carrier.Type, Path: c.Carrier.Path}
-	if err := privateDirectory(c.StateDir); err != nil {
-		return j, nil, err
-	}
-	var err error
-	j.Key, err = persistent(c.StateDir, "join.key", func() ([]byte, error) { return randomBytes(32), nil })
-	if err != nil {
-		return j, nil, err
-	}
-	if len(j.Key) != 32 {
-		return j, nil, errors.New("invalid persisted join credential")
-	}
+	j := Join{V: 2, Name: c.Name, Endpoint: c.Advertise, Transport: c.Transport, Carrier: c.Carrier.Type, Path: c.Carrier.Path}
 	var pair tls.Certificate
+	var err error
 	if c.Carrier.Certificate == "auto" {
-		dir := c.CertDir
-		if dir == "" {
-			dir = c.StateDir
-		}
-		pair, err = pinnedCertificate(dir)
+		pair, err = pinnedCertificate(c.CertDir)
 	} else {
 		pair, err = tls.LoadX509KeyPair(c.Carrier.CertFile, c.Carrier.KeyFile)
 	}
@@ -231,6 +260,13 @@ func identity(c Settings) (Join, *tls.Config, error) {
 		pin := sha256.Sum256(pair.Certificate[0])
 		j.Pin = pin[:]
 	}
+	key, err := x509.MarshalPKCS8PrivateKey(pair.PrivateKey)
+	if err != nil {
+		return j, nil, fmt.Errorf("derive join credential: %w", err)
+	}
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte("tunix join key v2\x00" + j.Name + "\x00" + j.Endpoint))
+	j.Key = mac.Sum(nil)
 	return j, &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{pair}}, nil
 }
 

@@ -88,15 +88,17 @@ func TestPersistentServiceCommand(t *testing.T) {
 			t.Errorf("missing %q in %s", want, output.String())
 		}
 	}
-	unit, err := os.ReadFile(filepath.Join(service.Runtime, service.Unit("server")))
-	if err != nil || !strings.Contains(string(unit), "StandardOutput=truncate:"+service.LinkFile) || !strings.Contains(string(unit), " run alpha") {
+	unit, err := os.ReadFile(filepath.Join(service.Directory, service.Unit("server")))
+	if err != nil || !strings.Contains(string(unit), "StandardOutput=null") || !strings.Contains(string(unit), " run alpha") {
 		t.Fatalf("unit %s: %v", unit, err)
 	}
 
-	if err := os.WriteFile(service.LinkFile, []byte("tunix://test\n"), 0600); err != nil {
-		t.Fatal(err)
+	link, err := service.JoinLink()
+	if err != nil || link == "" || strings.HasPrefix(link, "tunix://") {
+		t.Fatalf("invalid generated link: %v", err)
 	}
-	if link, err := service.JoinLink(); err != nil || link != "tunix://test" {
-		t.Fatalf("link %q: %v", link, err)
+	again, err := service.JoinLink()
+	if err != nil || again != link {
+		t.Fatalf("link changed without configuration changes: %v", err)
 	}
 }

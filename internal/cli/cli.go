@@ -49,7 +49,7 @@ func (a *App) Run(ctx context.Context, args []string) error {
 			if !t.Has("server") {
 				return errors.New("missing or insecure server configuration")
 			}
-			return tunnel.Run(ctx, t.Config, t.Layout(), a.out)
+			return tunnel.Run(ctx, t.Config, t.Layout(), a.out, manager.NotifyReady)
 		}
 		flags := flag.NewFlagSet("run", flag.ContinueOnError)
 		flags.SetOutput(io.Discard)
@@ -57,7 +57,7 @@ func (a *App) Run(ctx context.Context, args []string) error {
 		if flags.Parse(args[1:]) != nil || *path == "" || flags.NArg() != 0 {
 			return usage
 		}
-		return tunnel.Run(ctx, *path, tunnel.Layout{}, a.out)
+		return tunnel.Run(ctx, *path, tunnel.Layout{}, a.out, nil)
 	case "join":
 		if len(args) != 2 {
 			return usage
@@ -91,11 +91,7 @@ func (a *App) Run(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		err = tunnel.ConnectCached(ctx, t.Name, data, manager.NotifyReady)
-		if err != nil {
-			t.ClientFailed(err)
-		}
-		return err
+		return tunnel.ConnectCached(ctx, t.Name, data, manager.NotifyReady)
 	case "create":
 		if len(args) != 2 && len(args) != 3 {
 			return usage

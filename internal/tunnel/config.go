@@ -21,7 +21,6 @@ type Settings struct {
 	Listen    string `yaml:"listen"`
 	Advertise string `yaml:"advertise"`
 	Transport string `yaml:"transport"`
-	StateDir  string `yaml:"state_dir"`
 	Carrier   struct {
 		Type        string `yaml:"type"`
 		Path        string `yaml:"path"`
@@ -60,7 +59,7 @@ func loadConfig(path string) (Settings, error) {
 }
 
 func parseConfig(r io.Reader) (Settings, error) {
-	c := Settings{StateDir: "./tunix-state", Handshake: 10 * time.Second, Pair: 10 * time.Second, Dial: 5 * time.Second, Write: 15 * time.Second, Keepalive: 10 * time.Second, UDPIdle: 60 * time.Second, MaxFlows: 1024, MaxUDP: 1024}
+	c := Settings{Handshake: 10 * time.Second, Pair: 10 * time.Second, Dial: 5 * time.Second, Write: 15 * time.Second, Keepalive: 10 * time.Second, UDPIdle: 60 * time.Second, MaxFlows: 1024, MaxUDP: 1024}
 	c.Carrier.Certificate = "auto"
 	d := yaml.NewDecoder(r)
 	d.KnownFields(true)
@@ -170,9 +169,6 @@ func (c *Settings) validate() error {
 	}
 	if c.Transport != "tcp" && c.Transport != "tcpmux" {
 		return errors.New("transport must be tcp or tcpmux")
-	}
-	if c.StateDir == "" {
-		return errors.New("state_dir must not be empty")
 	}
 	switch c.Carrier.Type {
 	case "tls":

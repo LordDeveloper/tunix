@@ -142,9 +142,12 @@ func TestTwoNamedTunnels(t *testing.T) {
 		case <-time.After(3 * time.Second):
 			t.Fatalf("timeout starting %s", name)
 		}
-		if _, err := os.Stat(filepath.Join(managed.State, "join.key")); err != nil {
-			t.Fatal(err)
+		for _, name := range []string{"state", "runtime"} {
+			if _, err := os.Stat(filepath.Join(managed.Directory, name)); !os.IsNotExist(err) {
+				t.Fatalf("unexpected %s directory: %v", name, err)
+			}
 		}
+
 		running = append(running, route{name, dst, []byte(name + ":hello")})
 	}
 	for _, r := range running {

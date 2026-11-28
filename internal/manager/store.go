@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strconv"
-	"strings"
 
 	"github.com/LordDeveloper/tunix/internal/tunnel"
 	"golang.org/x/sys/unix"
@@ -23,10 +22,7 @@ type Tunnel struct {
 	Directory    string
 	Config       string
 	ClientConfig string
-	State        string
 	Certificates string
-	Runtime      string
-	LinkFile     string
 }
 
 var namePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$`)
@@ -36,8 +32,7 @@ func (s Store) paths(name string) (Tunnel, error) {
 		return Tunnel{}, errors.New("tunnel name must contain 1–63 ASCII letters, digits, underscores or hyphens and start with a letter or digit")
 	}
 	dir := filepath.Join(s.Root, "tunnels", name)
-	return Tunnel{Name: name, Directory: dir, Config: filepath.Join(dir, "server.yaml"), ClientConfig: filepath.Join(dir, "client.yaml"), State: filepath.Join(dir, "state"),
-		Certificates: filepath.Join(dir, "certificates"), Runtime: filepath.Join(dir, "runtime"), LinkFile: filepath.Join(dir, "runtime", "join.link")}, nil
+	return Tunnel{Name: name, Directory: dir, Config: filepath.Join(dir, "server.yaml"), ClientConfig: filepath.Join(dir, "client.yaml"), Certificates: filepath.Join(dir, "certificates")}, nil
 }
 
 func checkDirectory(path string) error {
@@ -76,7 +71,7 @@ func (s Store) Open(name string) (Tunnel, error) {
 	if err != nil {
 		return t, err
 	}
-	for _, dir := range []string{filepath.Dir(t.Directory), t.Directory, t.State, t.Certificates, t.Runtime} {
+	for _, dir := range []string{filepath.Dir(t.Directory), t.Directory, t.Certificates} {
 		if err := checkDirectory(dir); err != nil {
 			return t, fmt.Errorf("open tunnel %s: %w", name, err)
 		}
@@ -150,7 +145,7 @@ func (s Store) Create(name, transport string) (Tunnel, error) {
 		return t, err
 	}
 	defer os.RemoveAll(stage)
-	for _, sub := range []string{"certificates", "state", "runtime"} {
+	for _, sub := range []string{"certificates"} {
 		if err := os.Mkdir(filepath.Join(stage, sub), 0700); err != nil {
 			return t, err
 		}
@@ -189,24 +184,9 @@ func availablePort(reserved map[string]bool, first, last int) string {
 }
 
 func (t Tunnel) Layout() tunnel.Layout {
-	return tunnel.Layout{Name: t.Name, State: t.State, Certificates: t.Certificates}
+	return tunnel.Layout{Name: t.Name, Certificates: t.Certificates}
 }
 
 func (t Tunnel) JoinLink() (string, error) {
-	fi, err := os.Lstat(t.LinkFile)
-	if err != nil {
-		return "", fmt.Errorf("join link unavailable: %w", err)
-	}
-	if !fi.Mode().IsRegular() || fi.Mode().Perm()&0077 != 0 || fi.Size() > 4097 {
-		return "", errors.New("join link file must be private and contain a single link")
-	}
-	b, err := os.ReadFile(t.LinkFile)
-	if err != nil {
-		return "", err
-	}
-	link := strings.TrimSpace(string(b))
-	if !strings.HasPrefix(link, "tunix://") || strings.ContainsAny(link, " \t\r\n") {
-		return "", errors.New("join link unavailable, check the tunnel service status")
-	}
-	return link, nil
+	return tunnel.JoinLink(t.Config, t.Layout())
 }

@@ -20,15 +20,7 @@ jobs:
           check-latest: true
       - run: go test -race ./...
       - run: go vet ./...
-      - run: |
-          mkdir -p dist
-          for arch in amd64 arm64; do
-            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath \
-              -ldflags "-s -w -X main.buildVersion=build-${GITHUB_SHA}" \
-              -o "dist/tunix-linux-$arch" ./cmd/tunix
-          done
-          (cd dist && sha256sum tunix-linux-amd64 tunix-linux-arm64 > SHA256SUMS)
-          dist/tunix-linux-amd64 version | grep -Fx "build-${GITHUB_SHA}"
+      - run: sh .github/scripts/build-linux.sh "build-${GITHUB_SHA}"
       - name: Smoke-test managed services
         run: |
           if [[ ! -d /run/systemd/system ]]; then
@@ -50,6 +42,8 @@ jobs:
           echo "::add-mask::$link"
           sudo "$bin" join "$link" | grep -Fx 'Tunnel client joined'
           sudo test -f /etc/tunix/tunnels/actions-smoke/client.yaml
+          sudo test ! -e /etc/tunix/tunnels/actions-smoke/state
+          sudo test ! -e /etc/tunix/tunnels/actions-smoke/runtime
           set +e
           rejected="$(sudo "$bin" join "$link" 2>&1)"
           result=$?
@@ -71,10 +65,13 @@ jobs:
     concurrency:
       group: tunix-linux-release
     steps:
-      - uses: actions/download-artifact@v8.0.2
+      - uses: actions/checkout@v7.0.1
         with:
-          name: tunix-linux
-          path: dist
+          fetch-tags: true
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version: '1.25.x'
+          check-latest: true
       - name: Publish Linux binaries
         env:
           GH_TOKEN: ${{ github.token }}
@@ -85,11 +82,24 @@ jobs:
             echo "A newer commit is on master"
             exit 0
           fi
-          tag="build-$GITHUB_SHA"
-          if gh release view "$tag" >/dev/null 2>&1; then
-            echo "Release already exists for this commit"
+          git fetch --tags origin
+          stable='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          tag="$(git tag --points-at HEAD --sort=-version:refname | grep -E "$stable" | sed -n '1p' || true)"
+          if [[ -n "$tag" ]] && gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release $tag already exists for this commit"
             exit 0
           fi
+          if [[ -z "$tag" ]]; then
+            previous="$(git tag --list --sort=-version:refname | grep -E "$stable" | sed -n '1p' || true)"
+            if [[ -z "$previous" ]]; then
+              tag=v1.0.0
+            else
+              head_version="${previous%.*}"
+              patch="${previous##*.}"
+              tag="$head_version.$((patch + 1))"
+            fi
+          fi
+          sh .github/scripts/build-linux.sh "$tag"
           gh release create "$tag" dist/tunix-linux-amd64 dist/tunix-linux-arm64 dist/SHA256SUMS \
-            --target "$GITHUB_SHA" --title "Linux build ${GITHUB_SHA:0:12}" \
+            --target "$GITHUB_SHA" --title "$tag" \
             --notes "Linux binaries built from commit $GITHUB_SHA." --latest

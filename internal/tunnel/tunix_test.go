@@ -29,7 +29,7 @@ func freePort(t testing.TB) string {
 func fixture(t testing.TB, transport, carrier string, mappings ...string) Settings {
 	t.Helper()
 	p := freePort(t)
-	raw := fmt.Sprintf("listen: 127.0.0.1:%s\nadvertise: 127.0.0.1:%s\ntransport: %s\nstate_dir: %q\ncarrier:\n  type: %s\nkeepalive: 100ms\nudp_idle: 300ms\nforwarders:\n", p, p, transport, t.TempDir()+"/state", carrier)
+	raw := fmt.Sprintf("listen: 127.0.0.1:%s\nadvertise: 127.0.0.1:%s\ntransport: %s\ncarrier:\n  type: %s\nkeepalive: 100ms\nudp_idle: 300ms\nforwarders:\n", p, p, transport, carrier)
 	for _, entry := range mappings {
 		raw += fmt.Sprintf("  - %q\n", entry)
 	}
@@ -37,6 +37,7 @@ func fixture(t testing.TB, transport, carrier string, mappings ...string) Settin
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.CertDir = t.TempDir() + "/certificates"
 	return cfg
 }
 
