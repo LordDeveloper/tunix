@@ -62,27 +62,26 @@ func (j Join) link() string {
 	if j.V == 1 {
 		return "tunix://" + base64.RawURLEncoding.EncodeToString(b)
 	}
-	return base64.StdEncoding.EncodeToString(b)
+	return "tunix://" + base64.StdEncoding.EncodeToString(b)
 }
 
 func decodeJoin(link string) (Join, error) {
 	var j Join
-	raw, legacy := strings.CutPrefix(link, "tunix://")
+	raw, prefixed := strings.CutPrefix(link, "tunix://")
 	invalid := errors.New("invalid or unsupported join link")
 	if len(raw) > 4096 {
 		return j, invalid
 	}
-	encoding := base64.StdEncoding
-	if legacy {
-		encoding = base64.RawURLEncoding
+	b, err := base64.StdEncoding.DecodeString(raw)
+	if err != nil && prefixed {
+		b, err = base64.RawURLEncoding.DecodeString(raw)
 	}
-	b, err := encoding.DecodeString(raw)
 	if err != nil {
 		return j, invalid
 	}
 	d := json.NewDecoder(bytes.NewReader(b))
 	d.DisallowUnknownFields()
-	if d.Decode(&j) != nil || d.Decode(new(any)) != io.EOF || (legacy && j.V != 1) || (!legacy && j.V != 2) {
+	if d.Decode(&j) != nil || d.Decode(new(any)) != io.EOF || (j.V != 2 && (!prefixed || j.V != 1)) {
 		return Join{}, invalid
 	}
 	if j.V == 2 {

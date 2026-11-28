@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -17,7 +18,7 @@ func TestLinkOnlyContainsOverrides(t *testing.T) {
 			j.Path = ""
 		}
 		link := j.link()
-		data, err := base64.StdEncoding.DecodeString(link)
+		data, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(link, "tunix://"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -33,9 +34,16 @@ func TestLinkOnlyContainsOverrides(t *testing.T) {
 		if _, ok := fields["path"]; ok {
 			t.Error("unexpected path override")
 		}
+		if !strings.HasPrefix(link, "tunix://") {
+			t.Fatal("missing link scheme")
+		}
 		decoded, err := decodeJoin(link)
 		if err != nil || !reflect.DeepEqual(j, decoded) {
 			t.Fatalf("link round trip: %v", err)
+		}
+		decoded, err = decodeJoin(strings.TrimPrefix(link, "tunix://"))
+		if err != nil || !reflect.DeepEqual(j, decoded) {
+			t.Fatalf("raw v2 compatibility: %v", err)
 		}
 	}
 }

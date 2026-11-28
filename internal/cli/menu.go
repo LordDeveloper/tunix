@@ -132,7 +132,7 @@ func (s screen) manageTunnel(ctx context.Context, name string) error {
 	config := t.Config
 	options := []string{"Edit tunnels", "View logs", "Start", "Stop", "Status"}
 	if role == "server" {
-		options = append(options, "Show Join Link", "Generate TLS")
+		options = append(options, "Get join link", "TLS Certificates")
 	} else {
 		config = t.ClientConfig
 	}
@@ -158,14 +158,44 @@ func (s screen) manageTunnel(ctx context.Context, name string) error {
 			err = t.Service(ctx, role, "logs", s.app.out, s.app.errOut)
 		case "Start", "Stop", "Status":
 			err = t.Service(ctx, role, strings.ToLower(options[choice]), s.app.out, s.app.errOut)
-		case "Show Join Link":
+		case "Get join link":
 			err = s.app.Run(ctx, []string{"link", name})
-		case "Generate TLS":
-			err = s.app.Run(ctx, []string{"tls", "generate", name})
+		case "TLS Certificates":
+			if err := s.certificates(ctx, name); err != nil {
+				return err
+			}
+			continue
 		default:
 			return nil
 		}
 		s.result(ctx, err)
+	}
+	return nil
+}
+
+func (s screen) certificates(ctx context.Context, name string) error {
+	choices := []string{"Show or generate pinned certificate", "Rotate pinned certificate", "Back"}
+	for ctx.Err() == nil {
+		choice, err := s.choose(ctx, "TLS Certificates — "+name, choices)
+		if err != nil {
+			return err
+		}
+		args := []string{"tls", "generate", name}
+		switch choice {
+		case 0:
+		case 1:
+			confirm, err := s.choose(ctx, "Rotate pinned certificate? Restart the server and share a new join link afterward.", []string{"Cancel", "Rotate"})
+			if err != nil {
+				return err
+			}
+			if confirm != 1 {
+				continue
+			}
+			args = append(args, "--rotate")
+		default:
+			return nil
+		}
+		s.result(ctx, s.app.Run(ctx, args))
 	}
 	return nil
 }

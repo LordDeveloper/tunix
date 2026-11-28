@@ -12,7 +12,7 @@ go test ./...
 ./tunix run -c ./server.yaml
 ```
 
-On successful startup, stdout contains one Base64 join string. Transfer it privately to the client and run:
+On successful startup, stdout contains one `tunix://` join link. Transfer it privately to the client and run:
 
 ```sh
 ./tunix join '<link>'
@@ -71,9 +71,9 @@ Named tunnels use persistent systemd units on systemd 240 or newer. `create` reg
             └── identity.pem       # Pinned server certificate and key
 ```
 
-The server computes the join string on demand with `tunix link NAME`. In public-certificate mode, put the PEM files under `certificates/` and reference them relative to `server.yaml`, for example `certificates/fullchain.pem` and `certificates/privkey.pem`.
+Creating a tunnel prints its join link. Retrieve it later with **Get join link** in the server menu or with `tunix link NAME`. Use **TLS Certificates** to show, generate, or rotate the pinned certificate. If the generated link uses a loopback address, use `tunix link NAME HOST:PORT` to generate one for the remote client. In public-certificate mode, put the PEM files under `certificates/` and reference them relative to `server.yaml`, for example `certificates/fullchain.pem` and `certificates/privkey.pem`.
 
-The join string is standard Base64 of a JSON object. It contains the format version, authentication data, and the name for a managed tunnel. Endpoint, transport, carrier and path are included when they differ from the default template. The client applies missing fields as `127.0.0.1:8443`, `tcp`, `wss`, and `/tunix` for WSS. Direct TLS uses no path.
+The join link is `tunix://` followed by standard Base64 of a JSON object. It contains the format version, authentication data, and the name for a managed tunnel. Endpoint, transport, carrier and path are included when they differ from the default template. The client applies missing fields as `127.0.0.1:8443`, `tcp`, `wss`, and `/tunix` for WSS. Direct TLS uses no path.
 
 ### Generate a TLS certificate
 

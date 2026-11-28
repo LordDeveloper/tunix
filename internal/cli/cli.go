@@ -107,7 +107,11 @@ func (a *App) Run(ctx context.Context, args []string) error {
 		if err := t.Register(ctx, "server", a.errOut); err != nil {
 			return err
 		}
-		_, err = fmt.Fprintf(a.out, "Created %s\nConfiguration: %s\nTLS identity: %s/identity.pem\n", t.Name, t.Config, t.Certificates)
+		link, err := t.JoinLink("")
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintf(a.out, "Tunnel %s created.\nJoin link: %s\n", t.Name, link)
 		return err
 	case "list":
 		if len(args) != 1 {

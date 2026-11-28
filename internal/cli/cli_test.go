@@ -32,12 +32,12 @@ func TestMenuAndTLS(t *testing.T) {
 		"journalctl": `printf 'journal for %s\n' "$6"`,
 	})
 	var stdout, stderr bytes.Buffer
-	app := New("test-build", strings.NewReader("2\neast\n2\n1\n1\n1\n2\n8\n2\n4\n"), &stdout, &stderr)
+	app := New("test-build", strings.NewReader("2\neast\n2\n1\n1\n1\n2\n6\n7\n1\n3\n8\n2\n4\n"), &stdout, &stderr)
 	app.store.Root = t.TempDir()
 	if err := app.Run(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"TUNIX test-build", "Manage Tunnels", "Create Tunnel", "Update", "Created east", "nano opened", "journal for", "tunnels/east/server.yaml"} {
+	for _, want := range []string{"TUNIX test-build", "Manage Tunnels", "Create Tunnel", "Update", "Tunnel east created.", "Join link: tunix://", "Get join link", "TLS Certificates", "SHA-256:", "nano opened", "journal for", "tunnels/east/server.yaml"} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Errorf("missing %q in %s", want, stdout.String())
 		}

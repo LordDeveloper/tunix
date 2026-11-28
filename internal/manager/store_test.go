@@ -94,7 +94,7 @@ func TestPersistentServiceCommand(t *testing.T) {
 	}
 
 	link, err := service.JoinLink("")
-	if err != nil || link == "" || strings.HasPrefix(link, "tunix://") {
+	if err != nil || link == "" || !strings.HasPrefix(link, "tunix://") {
 		t.Fatalf("invalid generated link: %v", err)
 	}
 	again, err := service.JoinLink("")
