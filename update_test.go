@@ -43,6 +43,9 @@ func TestInstallLatest(t *testing.T) {
 			if err := os.WriteFile(path, []byte("old"), 0750); err != nil {
 				t.Fatal(err)
 			}
+			if err := os.Chmod(path, 0750); err != nil {
+				t.Fatal(err)
+			}
 			current := "dev"
 			if scenario == "already current" {
 				current = tag
