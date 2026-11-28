@@ -46,6 +46,8 @@ type Rule struct {
 	Port    string
 	Target  string
 	Proxy   bool
+	BindIP  string `json:"BindIP,omitempty"`
+	UDPID   uint16 `json:"UDPID,omitempty"`
 }
 
 func loadConfig(path string) (Settings, error) {
@@ -127,7 +129,10 @@ func endpoint(s string, wildcard bool) error {
 func parseRule(s string) (Rule, error) {
 	var r Rule
 	network, body, ok := strings.Cut(s, "://")
-	if !ok || (network != "tcp" && network != "udp") {
+	if !ok {
+		network, body = "tcp", s
+	}
+	if network != "tcp" && network != "udp" {
 		return r, errors.New("expected tcp:// or udp://")
 	}
 	r.Network = network
@@ -143,26 +148,93 @@ func parseRule(s string) (Rule, error) {
 	}
 	public, target, hasTarget := strings.Cut(mapping, "=")
 	var err error
-	r.Port, err = port(public)
+	r.BindIP, r.Port, err = mappingAddress(public)
 	if err != nil {
-		return r, err
+		return r, fmt.Errorf("listener: %w", err)
 	}
+	ip, err := netip.ParseAddr(r.BindIP)
+	if err != nil {
+		return r, errors.New("listener address must be an IP")
+	}
+	r.BindIP = ip.Unmap().String()
 	if !hasTarget {
 		target = r.Port
 	}
-	if p, e := port(target); e == nil {
-		target = net.JoinHostPort("127.0.0.1", p)
-	}
-	if err := endpoint(target, false); err != nil {
+	host, p, err := mappingAddress(target)
+	if err != nil {
 		return r, fmt.Errorf("destination: %w", err)
 	}
-	r.Target = target
+	r.Target = net.JoinHostPort(host, p)
+	if err := endpoint(r.Target, true); err != nil {
+		return r, fmt.Errorf("destination: %w", err)
+	}
 	return r, nil
+}
+
+func mappingAddress(value string) (string, string, error) {
+	if p, err := port(value); err == nil {
+		return "0.0.0.0", p, nil
+	}
+	host, raw, err := net.SplitHostPort(value)
+	if err != nil {
+		return "", "", err
+	}
+	p, err := port(raw)
+	if host == "" {
+		host = "0.0.0.0"
+	}
+	return host, p, err
+}
+
+func listenNetwork(network, host string) string {
+	ip, err := netip.ParseAddr(host)
+	if err != nil {
+		return network
+	}
+	if ip.Unmap().Is4() {
+		return network + "4"
+	}
+	return network + "6"
+}
+
+func addressesOverlap(a, b string) bool {
+	if a == b || a == "" || b == "" {
+		return true
+	}
+	x, xe := netip.ParseAddr(a)
+	y, ye := netip.ParseAddr(b)
+	if xe != nil || ye != nil {
+		return strings.EqualFold(a, b)
+	}
+	x, y = x.Unmap(), y.Unmap()
+	return x == y || x.Is4() == y.Is4() && (x.IsUnspecified() || y.IsUnspecified())
+}
+
+func (r Rule) udpID() uint16 {
+	if r.UDPID != 0 {
+		return r.UDPID
+	}
+	n, _ := strconv.ParseUint(r.Port, 10, 16)
+	return uint16(n)
 }
 
 func (c *Settings) validate() error {
 	if err := endpoint(c.Listen, true); err != nil {
 		return fmt.Errorf("listen: %w", err)
+	}
+	if c.Advertise == "" {
+		host, p, _ := net.SplitHostPort(c.Listen)
+		if ip, err := netip.ParseAddr(host); err == nil && ip.Unmap().IsUnspecified() {
+			if ip.Unmap().Is4() {
+				host = "127.0.0.1"
+			} else {
+				host = "::1"
+			}
+		}
+		if host == "" {
+			host = "127.0.0.1"
+		}
+		c.Advertise = net.JoinHostPort(host, p)
 	}
 	if err := endpoint(c.Advertise, false); err != nil {
 		return fmt.Errorf("advertise: %w", err)
@@ -215,21 +287,45 @@ func (c *Settings) validate() error {
 		return errors.New("forwarders must have 1–256 entries")
 	}
 	c.Rules = nil
-	_, p, _ := net.SplitHostPort(c.Listen)
+	host, p, _ := net.SplitHostPort(c.Listen)
 	p, _ = port(p)
-	seen := map[string]bool{"tcp:" + p: true}
+	seen := map[string][]string{"tcp:" + p: {host}}
+	udpPorts := make(map[uint16]bool)
 	for _, s := range c.Forwarders {
 		r, err := parseRule(s)
 		if err != nil {
 			return fmt.Errorf("forwarder %q: %w", s, err)
 		}
 		key := r.Network + ":" + r.Port
-		if seen[key] {
-			return fmt.Errorf("forwarder %q: conflicting listener", s)
+		for _, ip := range seen[key] {
+			if addressesOverlap(ip, r.BindIP) {
+				return fmt.Errorf("forwarder %q: conflicting listener", s)
+			}
 		}
-		seen[key] = true
+		seen[key] = append(seen[key], r.BindIP)
+		if r.Network == "udp" {
+			udpPorts[r.udpID()] = true
+		}
 		c.Rules = append(c.Rules, r)
 	}
+	assigned := make(map[uint16]bool)
+	var next uint16 = 1
+	for i := range c.Rules {
+		r := &c.Rules[i]
+		if r.Network != "udp" {
+			continue
+		}
+		id := r.udpID()
+		if assigned[id] {
+			for udpPorts[next] || assigned[next] {
+				next++
+			}
+			r.UDPID = next
+			id = next
+		}
+		assigned[id] = true
+	}
+
 	return nil
 }
 

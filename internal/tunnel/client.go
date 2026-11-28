@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"net"
-	"strconv"
 	"sync"
 	"time"
 
@@ -143,11 +142,12 @@ func clientSessionReady(parent context.Context, j Join, stats *diagnostics, read
 		if p.Kind == "rules_end" {
 			break
 		}
-		number, err := strconv.ParseUint(p.Rule.Port, 10, 16)
-		if p.Kind != "rule" || p.Rule.Network != "udp" || len(rules) >= 256 || number == 0 || err != nil || endpoint(p.Rule.Target, false) != nil {
+		number := p.Rule.udpID()
+		_, duplicate := rules[number]
+		if p.Kind != "rule" || p.Rule.Network != "udp" || len(rules) >= 256 || number == 0 || duplicate || endpoint(p.Rule.Target, true) != nil {
 			return false, errors.New("invalid UDP mapping")
 		}
-		rules[uint16(number)] = p.Rule
+		rules[number] = p.Rule
 	}
 	data, _, err := dialer.connect(ctx, l.Handshake, Packet{Kind: "data", Session: st.id})
 	if err != nil {
@@ -262,7 +262,7 @@ func (s *clientState) flow(p Packet, wire net.Conn) {
 			s.notify(Packet{Kind: "failed", ID: p.ID})
 		}
 	}
-	if p.Rule.Network != "tcp" || endpoint(p.Rule.Target, false) != nil {
+	if p.Rule.Network != "tcp" || endpoint(p.Rule.Target, true) != nil {
 		fail()
 		return
 	}

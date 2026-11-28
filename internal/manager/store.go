@@ -150,9 +150,8 @@ func (s Store) Create(name, transport string) (Tunnel, error) {
 			return t, err
 		}
 	}
-	config := fmt.Sprintf(`# Replace the advertised loopback endpoint before allowing remote clients.
+	config := fmt.Sprintf(`# Use tunix link NAME HOST:PORT to share a reachable address.
 listen: "0.0.0.0:%s"
-advertise: "127.0.0.1:%s"
 transport: %s
 carrier:
   type: wss
@@ -160,7 +159,7 @@ carrier:
   certificate: auto
 forwarders:
   - "tcp://%s=15041"
-`, listen, listen, transport, forward)
+`, listen, transport, forward)
 	if err := os.WriteFile(filepath.Join(stage, "server.yaml"), []byte(config), 0600); err != nil {
 		return t, err
 	}
@@ -187,6 +186,6 @@ func (t Tunnel) Layout() tunnel.Layout {
 	return tunnel.Layout{Name: t.Name, Certificates: t.Certificates}
 }
 
-func (t Tunnel) JoinLink() (string, error) {
-	return tunnel.JoinLink(t.Config, t.Layout())
+func (t Tunnel) JoinLink(override string) (string, error) {
+	return tunnel.JoinLink(t.Config, t.Layout(), override)
 }

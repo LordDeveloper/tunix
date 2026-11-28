@@ -39,7 +39,7 @@ func configured(config string, layout Layout) (Settings, error) {
 	return cfg, nil
 }
 
-func JoinLink(config string, layout Layout) (string, error) {
+func JoinLink(config string, layout Layout, override string) (string, error) {
 	cfg, err := configured(config, layout)
 	if err != nil {
 		return "", err
@@ -47,6 +47,12 @@ func JoinLink(config string, layout Layout) (string, error) {
 	j, _, err := identity(cfg)
 	if err != nil {
 		return "", err
+	}
+	if override != "" {
+		if err := endpoint(override, false); err != nil {
+			return "", fmt.Errorf("link endpoint: %w", err)
+		}
+		j.Endpoint = override
 	}
 	return j.link(), nil
 }
@@ -62,7 +68,7 @@ func Run(ctx context.Context, config string, layout Layout, stdout io.Writer, re
 	}
 	slog.Info("server ready", "listen", cfg.Listen, "transport", cfg.Transport, "carrier", cfg.Carrier.Type, "certificate_mode", cfg.Carrier.Certificate)
 	for _, r := range cfg.Rules {
-		slog.Info("forwarder ready", "network", r.Network, "rule", r.Port, "destination", r.Target, "proxy_v2", r.Proxy)
+		slog.Info("forwarder ready", "network", r.Network, "rule", net.JoinHostPort(r.BindIP, r.Port), "destination", r.Target, "proxy_v2", r.Proxy)
 	}
 	if _, err = fmt.Fprintln(stdout, srv.join.link()); err != nil {
 		srv.closeListeners()

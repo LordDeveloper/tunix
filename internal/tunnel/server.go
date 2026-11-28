@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -70,22 +69,23 @@ func bindServer(c Settings) (*server, error) {
 		return nil, err
 	}
 	s := &server{cfg: c, join: j, tls: cfg, handshake: make(chan struct{}, min(8192, c.MaxFlows+32))}
-	raw, err := net.Listen("tcp", c.Listen)
+	host, _, _ := net.SplitHostPort(c.Listen)
+	raw, err := net.Listen(listenNetwork("tcp", host), c.Listen)
 	if err != nil {
 		return nil, fmt.Errorf("bind carrier %s: %w", c.Listen, err)
 	}
 	s.carrier = &carrierListener{Listener: raw, slots: make(chan struct{}, c.MaxFlows+128), transport: c.Transport, carrier: c.Carrier.Type}
-	host, _, _ := net.SplitHostPort(c.Listen)
 	for _, r := range c.Rules {
 		f := forwarder{rule: r}
-		addr := net.JoinHostPort(host, r.Port)
+		addr := net.JoinHostPort(r.BindIP, r.Port)
+		network := listenNetwork(r.Network, r.BindIP)
 		if r.Network == "tcp" {
-			f.tcp, err = net.Listen("tcp", addr)
+			f.tcp, err = net.Listen(network, addr)
 		} else {
 			var endpoint *net.UDPAddr
-			endpoint, err = net.ResolveUDPAddr("udp", addr)
+			endpoint, err = net.ResolveUDPAddr(network, addr)
 			if err == nil {
-				f.udp, err = net.ListenUDP("udp", endpoint)
+				f.udp, err = net.ListenUDP(network, endpoint)
 			}
 		}
 		if err != nil {
@@ -531,7 +531,7 @@ func proxyFrame(c net.Conn) []byte {
 
 func (s *server) acceptUDP(f forwarder) {
 	b := make([]byte, maxDatagram+1)
-	number, _ := strconv.Atoi(f.rule.Port)
+	number := f.rule.udpID()
 	for {
 		n, src, err := f.udp.ReadFromUDPAddrPort(b)
 		if err != nil {
@@ -546,7 +546,7 @@ func (s *server) acceptUDP(f forwarder) {
 			s.stats.offline.Add(1)
 			continue
 		}
-		session.udp.send(f.udp, uint16(number), src, b[:n])
+		session.udp.send(f.udp, number, src, b[:n])
 	}
 }
 

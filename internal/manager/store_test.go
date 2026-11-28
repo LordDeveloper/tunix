@@ -93,11 +93,11 @@ func TestPersistentServiceCommand(t *testing.T) {
 		t.Fatalf("unit %s: %v", unit, err)
 	}
 
-	link, err := service.JoinLink()
+	link, err := service.JoinLink("")
 	if err != nil || link == "" || strings.HasPrefix(link, "tunix://") {
 		t.Fatalf("invalid generated link: %v", err)
 	}
-	again, err := service.JoinLink()
+	again, err := service.JoinLink("")
 	if err != nil || again != link {
 		t.Fatalf("link changed without configuration changes: %v", err)
 	}

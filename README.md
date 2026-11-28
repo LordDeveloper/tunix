@@ -56,7 +56,7 @@ sudo tunix link office
 sudo tunix stop office
 ```
 
-Set `advertise` and the forwarding destinations before starting a remote deployment. New tunnels are given TCP ports distinct from those in valid managed configuration files. Choose different carrier and forwarding bind addresses or ports for concurrent tunnels, including services managed outside tunix. Copy the output of `tunix link office` privately to the matching client. On the client host, run `sudo tunix join '<link>'` using the current release. The command reads the name from the link, writes private `client.yaml` under `/etc/tunix/tunnels/NAME/`, registers the client unit and starts it. It prints `Tunnel client joined` after the server activates the session. When a session for that tunnel is already active, the second join exits with `EOF`. Legacy unnamed links still run a foreground client.
+Set the forwarding destinations before starting a remote deployment. Use `tunix link office HOST:PORT` to specify the reachable carrier address when generating the join link, or set `advertise` for a persistent override. New tunnels are given TCP ports distinct from those in valid managed configuration files. Choose different carrier and forwarding bind addresses or ports for concurrent tunnels, including services managed outside tunix. Copy the output of `tunix link office` privately to the matching client. On the client host, run `sudo tunix join '<link>'` using the current release. The command reads the name from the link, writes private `client.yaml` under `/etc/tunix/tunnels/NAME/`, registers the client unit and starts it. It prints `Tunnel client joined` after the server activates the session. When a session for that tunnel is already active, the second join exits with `EOF`. Legacy unnamed links still run a foreground client.
 
 Named tunnels use persistent systemd units on systemd 240 or newer. `create` registers the server unit, which can be started after editing the template. `join` registers and starts the client unit. View diagnostics with `sudo tunix logs office`. To enable a unit at boot explicitly, run `sudo systemctl enable tunix-office.service` on the server or `sudo systemctl enable tunix-client.office.service` on the client. For a foreground process, use `sudo tunix run office`, which emits the link directly to stdout. An existing standalone config can still be run with `tunix run -c ./server.yaml`.
 
@@ -130,20 +130,29 @@ forwarders:
   - "tcp://500"
 ```
 
-The forwarding sockets bind to the host portion of `listen`. Open the carrier and forwarding ports for the relevant protocols. Binding ports below 1024 may require privileges such as Linux `CAP_NET_BIND_SERVICE`.
+`listen` binds the carrier only. Each forwarder chooses its own listen address. The carrier can use any free TCP port. Forwarded TCP and UDP payloads may be from any application protocol. The carrier options describe the link between tunix peers. Binding ports below 1024 may require privileges such as Linux `CAP_NET_BIND_SERVICE`.
 
 ### Forwarder syntax
 
-Use `tcp://PUBLIC[=DESTINATION][?pp=0|1]` or `udp://PUBLIC[=DESTINATION]`. A bare destination port uses `127.0.0.1` on the client. Omit the destination to use the same port on that address. To use another host, specify a full endpoint such as `tcp://15400=10.0.0.20:15041?pp=1` or `tcp://15400=[2001:db8::20]:15041`. Use brackets for IPv6. TCP and UDP can share a numeric port.
+A mapping has the form `[tcp://|udp://]LOCAL[=REMOTE][?pp=0|1]`. The protocol defaults to TCP. Use a port alone or an explicit `IP:PORT` for either side, with brackets for IPv6. Local and remote addresses independently default to `0.0.0.0`. When the remote destination is omitted, it uses the same port as the local listener.
 
-`pp=1` places one PROXY protocol v2 header before the original TCP payload with the source and destination of the public-side connection. The backend application must support PROXY v2 on that listener. The default is `pp=0`. Half-close works in both directions across both carriers.
+| Rule | Server listener | Destination dialed by the client |
+| --- | --- | --- |
+| `udp://192.0.2.10:1234=127.0.0.1:4321` | UDP `192.0.2.10:1234` | UDP `127.0.0.1:4321` |
+| `udp://1234` | UDP `0.0.0.0:1234` | UDP `0.0.0.0:1234` |
+| `1234=4321` | TCP `0.0.0.0:1234` | TCP `0.0.0.0:4321` |
+| `tcp://[::1]:1234=[::1]:4321?pp=1` | TCP `[::1]:1234` | TCP `[::1]:4321` with PROXY v2 |
+
+An explicit local IP must exist on the server. TCP and UDP may share a numeric port. Multiple rules of the same protocol can share a port on distinct local IPs, unless one of the addresses is an overlapping wildcard. On Linux a dial to the default IPv4 destination resolves locally. Specify a concrete destination IP to control which interface or remote host receives the connection.
+
+For TCP rules, `pp` means PROXY protocol. `pp=1` places one PROXY v2 header before the original TCP payload, carrying the original source and destination addresses. The backend application must support PROXY v2 for that rule. `pp=0` and omission both disable it. Half-close works in both directions across both carriers.
 
 ### Settings
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `listen` | Required | Local carrier host and port. Wildcards are allowed. |
-| `advertise` | Required | Client-reachable host and port. Wildcards are rejected. |
+| `advertise` | Derived from `listen` | Optional client-reachable host and port. Wildcard binds fall back to loopback in generated links. Use an explicit endpoint for NAT, proxies, or remote clients when needed. |
 | `transport` | Required | `tcp` or `tcpmux`. |
 | `carrier.type` | Required | `tls` or `wss`, both using TLS 1.3. |
 | `carrier.path` | `/tunix` for WSS | Exact WebSocket upgrade path. Leave absent for TLS. |
@@ -223,8 +232,8 @@ For an IPsec backend that supports NAT Traversal (NAT-T) and multiple peers behi
 
 ```yaml
 forwarders:
-  - "udp://500=500"
-  - "udp://4500=4500"
+  - "udp://500=127.0.0.1:500"
+  - "udp://4500=127.0.0.1:4500"
 ```
 
 Permit UDP 500 and 4500 on the public server firewall. L2TP protected by IPsec travels inside the IPsec payload. Leave UDP 1701 private for this setup. The UDP relay keeps independent backend sockets for different senders, including devices sharing a public IP with distinct source ports. Tests exercise six concurrent senders across both forwarding rules and verify distinct backend source tuples.

@@ -12,7 +12,7 @@ import (
 	"github.com/LordDeveloper/tunix/internal/tunnel"
 )
 
-var usage = errors.New("usage: tunix run NAME | tunix run -c server.yaml | tunix join '<link>' | tunix create NAME [tcp|tcpmux] | tunix list | tunix start|stop|status|logs|link NAME | tunix tls generate NAME [--rotate] | tunix update | tunix version")
+var usage = errors.New("usage: tunix run NAME | tunix run -c server.yaml | tunix join '<link>' | tunix create NAME [tcp|tcpmux] | tunix list | tunix start|stop|status|logs NAME | tunix link NAME [HOST:PORT] | tunix tls generate NAME [--rotate] | tunix update | tunix version")
 
 type App struct {
 	version     string
@@ -142,7 +142,7 @@ func (a *App) Run(ctx context.Context, args []string) error {
 		_, err = fmt.Fprintf(a.out, "TLS identity: %s/identity.pem\nSHA-256: %s\n", t.Certificates, fingerprint)
 		return err
 	case "start", "stop", "status", "logs", "link":
-		if len(args) != 2 {
+		if len(args) != 2 && (args[0] != "link" || len(args) != 3 || args[2] == "") {
 			return usage
 		}
 		t, err := a.store.Open(args[1])
@@ -150,7 +150,11 @@ func (a *App) Run(ctx context.Context, args []string) error {
 			return err
 		}
 		if args[0] == "link" {
-			link, err := t.JoinLink()
+			override := ""
+			if len(args) == 3 {
+				override = args[2]
+			}
+			link, err := t.JoinLink(override)
 			if err != nil {
 				return err
 			}

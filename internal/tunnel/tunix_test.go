@@ -43,13 +43,14 @@ func fixture(t testing.TB, transport, carrier string, mappings ...string) Settin
 
 func TestConfig(t *testing.T) {
 	cases := map[string]Rule{
-		"tcp://15400=15041?pp=1":           {"tcp", "15400", "127.0.0.1:15041", true},
-		"udp://10295":                      {"udp", "10295", "127.0.0.1:10295", false},
-		"udp://1010=1011":                  {"udp", "1010", "127.0.0.1:1011", false},
-		"tcp://500":                        {"tcp", "500", "127.0.0.1:500", false},
-		"tcp://500=[::1]:501?pp=0":         {"tcp", "500", "[::1]:501", false},
-		"tcp://15400=10.0.0.20:15041?pp=1": {"tcp", "15400", "10.0.0.20:15041", true},
+		"tcp://15400=15041?pp=1":                 {Network: "tcp", Port: "15400", BindIP: "0.0.0.0", Target: "0.0.0.0:15041", Proxy: true},
+		"udp://1234":                             {Network: "udp", Port: "1234", BindIP: "0.0.0.0", Target: "0.0.0.0:1234"},
+		"1234=4321":                              {Network: "tcp", Port: "1234", BindIP: "0.0.0.0", Target: "0.0.0.0:4321"},
+		"tcp://500=[::1]:501?pp=0":               {Network: "tcp", Port: "500", BindIP: "0.0.0.0", Target: "[::1]:501"},
+		"udp://127.0.0.2:1234=127.0.0.1:4321":    {Network: "udp", Port: "1234", BindIP: "127.0.0.2", Target: "127.0.0.1:4321"},
+		"tcp://[::1]:15400=10.0.0.20:15041?pp=1": {Network: "tcp", Port: "15400", BindIP: "::1", Target: "10.0.0.20:15041", Proxy: true},
 	}
+
 	for input, want := range cases {
 		got, err := parseRule(input)
 		if err != nil || got != want {
@@ -568,5 +569,80 @@ func TestNATTMultiplePeers(t *testing.T) {
 				t.Fatalf("backend association counts: %d, %d", len(seen[0]), len(seen[1]))
 			}
 		})
+	}
+}
+
+func TestPerAddressUDPBindings(t *testing.T) {
+	for _, mode := range []string{"tcp", "tcpmux"} {
+		t.Run(mode, func(t *testing.T) {
+			b1, b2 := udpBackend(t, 'A'), udpBackend(t, 'B')
+			p := freePort(t)
+			cfg := fixture(t, mode, "tls", "udp://127.0.0.1:"+p+"="+b1, "udp://127.0.0.2:"+p+"="+b2)
+			srv := startFixture(t, cfg)
+			startClient(t, srv)
+			for idx, host := range []string{"127.0.0.1", "127.0.0.2"} {
+				c, err := net.Dial("udp4", net.JoinHostPort(host, p))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer c.Close()
+				c.SetDeadline(time.Now().Add(2 * time.Second))
+				if _, err := c.Write([]byte("probe")); err != nil {
+					t.Fatal(err)
+				}
+				var buf [32]byte
+				n, err := c.Read(buf[:])
+				if err != nil || string(buf[:n]) != string(rune('A'+idx))+"probe" {
+					t.Fatalf("%s: response %q: %v", host, buf[:n], err)
+				}
+			}
+		})
+	}
+}
+
+func TestAdvertiseOptionalAndIndependentBinds(t *testing.T) {
+	raw := `listen: 127.0.0.1:4443
+transport: tcp
+carrier: {type: tls}
+forwarders: ['127.0.0.2:4443=3']
+`
+	c, err := parseConfig(strings.NewReader(raw))
+	if err != nil || c.Advertise != "127.0.0.1:4443" {
+		t.Fatalf("config: %v, advertise %q", err, c.Advertise)
+	}
+	if _, err := parseConfig(strings.NewReader(strings.Replace(raw, "127.0.0.2:4443", "0.0.0.0:4443", 1))); err == nil {
+		t.Fatal("accepted IPv4 wildcard conflict")
+	}
+}
+
+func TestDefaultMappingAddresses(t *testing.T) {
+	tcp := tcpBackend(t, func(c *net.TCPConn) {
+		b, err := io.ReadAll(c)
+		if err == nil {
+			c.Write(b)
+		}
+	})
+	udp := udpBackend(t, 'U')
+	fwd := freePort(t)
+	_, tcpPort, _ := net.SplitHostPort(tcp)
+	_, udpPort, _ := net.SplitHostPort(udp)
+	srv := startFixture(t, fixture(t, "tcp", "tls", fwd+"="+tcpPort, "udp://"+fwd+"="+udpPort))
+	startClient(t, srv)
+	if reply, _, err := request(fwd, []byte("tcp")); err != nil || string(reply) != "tcp" {
+		t.Fatalf("TCP: %q %v", reply, err)
+	}
+	conn, err := net.Dial("udp4", net.JoinHostPort("127.0.0.1", fwd))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(2 * time.Second))
+	if _, err := conn.Write([]byte("udp")); err != nil {
+		t.Fatal(err)
+	}
+	var buf [20]byte
+	n, err := conn.Read(buf[:])
+	if err != nil || string(buf[:n]) != "Uudp" {
+		t.Fatalf("UDP: %q %v", buf[:n], err)
 	}
 }
