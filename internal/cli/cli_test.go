@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -14,20 +15,39 @@ import (
 	"time"
 )
 
+func commands(t *testing.T, tools map[string]string) {
+	t.Helper()
+	bin := t.TempDir()
+	for name, body := range tools {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body+"\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+}
 func TestMenuAndTLS(t *testing.T) {
+	commands(t, map[string]string{
+		"systemctl":  "exit 0",
+		"nano":       `printf 'nano opened %s\n' "$2"`,
+		"journalctl": `printf 'journal for %s\n' "$6"`,
+	})
 	var stdout, stderr bytes.Buffer
-	app := New("test-build", strings.NewReader("2\neast\n1\n1\n6\n7\n2\n4\n"), &stdout, &stderr)
+	app := New("test-build", strings.NewReader("2\neast\n2\n1\n1\n1\n2\n8\n2\n4\n"), &stdout, &stderr)
 	app.store.Root = t.TempDir()
 	if err := app.Run(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"TUNIX test-build", "Manage Tunnels", "Create Tunnel", "Update", "Created east", "tunnels/east/server.yaml"} {
+	for _, want := range []string{"TUNIX test-build", "Manage Tunnels", "Create Tunnel", "Update", "Created east", "nano opened", "journal for", "tunnels/east/server.yaml"} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Errorf("missing %q in %s", want, stdout.String())
 		}
 	}
 	if stderr.Len() != 0 {
 		t.Fatal(stderr.String())
+	}
+	cfg, err := os.ReadFile(filepath.Join(app.store.Root, "tunnels", "east", "server.yaml"))
+	if err != nil || !bytes.Contains(cfg, []byte("transport: tcpmux")) {
+		t.Fatalf("wrong template %s: %v", cfg, err)
 	}
 	cert := filepath.Join(app.store.Root, "tunnels", "east", "certificates", "identity.pem")
 	old, err := os.ReadFile(cert)
@@ -57,6 +77,7 @@ func (w linkWriter) Write(b []byte) (int, error) {
 }
 
 func TestTwoNamedTunnels(t *testing.T) {
+	commands(t, map[string]string{"systemctl": `[ "$1" != is-active ]`})
 	root := t.TempDir()
 	mk := New("dev", strings.NewReader(""), io.Discard, io.Discard)
 	mk.store.Root = root
@@ -69,7 +90,7 @@ func TestTwoNamedTunnels(t *testing.T) {
 	}
 	running := make([]route, 0, 2)
 	for _, name := range []string{"east", "west"} {
-		if err := mk.Run(ctx, []string{"create", name}); err != nil {
+		if _, err := mk.store.Create(name, "tcpmux"); err != nil {
 			t.Fatal(err)
 		}
 		managed, err := mk.store.Open(name)
@@ -106,11 +127,18 @@ func TestTwoNamedTunnels(t *testing.T) {
 		})
 		select {
 		case link := <-links:
+			var stdout bytes.Buffer
+			join := New("dev", strings.NewReader(""), &stdout, io.Discard)
+			join.store.Root = root
+			if err := join.Run(ctx, []string{"join", link}); err != nil || stdout.String() != "Tunnel client joined\n" {
+				t.Fatalf("join: %v %q", err, stdout.String())
+			}
 			wg.Go(func() {
-				if err := mk.Run(ctx, []string{"join", link}); err != nil {
-					t.Errorf("join %s: %v", name, err)
+				if err := mk.Run(ctx, []string{"client-run", name}); err != nil {
+					t.Errorf("client-run %s: %v", name, err)
 				}
 			})
+
 		case <-time.After(3 * time.Second):
 			t.Fatalf("timeout starting %s", name)
 		}
@@ -130,6 +158,9 @@ func TestTwoNamedTunnels(t *testing.T) {
 				reply, _ := io.ReadAll(conn)
 				conn.Close()
 				if bytes.Equal(reply, r.payload) {
+					if err := mk.Run(ctx, []string{"client-run", r.port}); !errors.Is(err, io.EOF) {
+						t.Fatalf("second client error: %v", err)
+					}
 					break
 				}
 			}

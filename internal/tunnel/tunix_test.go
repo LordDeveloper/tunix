@@ -218,7 +218,7 @@ func TestTransportMatrix(t *testing.T) {
 					t.Fatal("accepted wrong certificate pin")
 				}
 				cancel, done := startClient(t, srv)
-				if c, _, err := newCarrierDialer(srv.join).connect(context.Background(), time.Second, Packet{Kind: "control"}); !errors.Is(err, errBusy) {
+				if c, _, err := newCarrierDialer(srv.join).connect(context.Background(), time.Second, Packet{Kind: "control"}); !errors.Is(err, io.EOF) {
 					if c != nil {
 						c.Close()
 					}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 
@@ -48,7 +49,12 @@ func (a *App) menu(ctx context.Context) error {
 			var name string
 			name, err = s.prompt(ctx, "Tunnel name")
 			if err == nil && name != "" {
-				err = a.Run(ctx, []string{"create", name})
+				var transport int
+				options := []string{"tcp", "tcpmux", "Back"}
+				transport, err = s.choose(ctx, "Transport", options)
+				if err == nil && transport >= 0 && transport < 2 {
+					err = a.Run(ctx, []string{"create", name, options[transport]})
+				}
 			}
 			if errors.Is(err, io.EOF) {
 				return nil
@@ -97,24 +103,65 @@ func (s screen) manage(ctx context.Context) error {
 }
 
 func (s screen) manageTunnel(ctx context.Context, name string) error {
-	options := []string{"Start", "Stop", "Status", "Show Join Link", "Generate TLS", "Show Config Path", "Back"}
-	commands := []string{"start", "stop", "status", "link"}
-	for ctx.Err() == nil {
-		choice, err := s.choose(ctx, "Tunnel "+name, options)
+	t, err := s.app.store.Open(name)
+	if err != nil {
+		s.result(ctx, err)
+		return nil
+	}
+	roles := []string{}
+	for _, role := range []string{"server", "client"} {
+		if t.Has(role) {
+			roles = append(roles, role)
+		}
+	}
+	if len(roles) == 0 {
+		s.result(ctx, errors.New("no valid tunnel configuration"))
+		return nil
+	}
+	role := roles[0]
+	if len(roles) > 1 {
+		choice, err := s.choose(ctx, "Select tunnel role", []string{"server", "client", "Back"})
 		if err != nil {
 			return err
 		}
-		switch {
-		case choice >= 0 && choice < len(commands):
-			err = s.app.Run(ctx, []string{commands[choice], name})
-		case choice == 4:
-			err = s.app.Run(ctx, []string{"tls", "generate", name})
-		case choice == 5:
-			t, openErr := s.app.store.Open(name)
-			err = openErr
-			if err == nil {
-				fmt.Fprintln(s.app.out, t.Config)
+		if choice < 0 || choice >= len(roles) {
+			return nil
+		}
+		role = roles[choice]
+	}
+	config := t.Config
+	options := []string{"Edit tunnels", "View logs", "Start", "Stop", "Status"}
+	if role == "server" {
+		options = append(options, "Show Join Link", "Generate TLS")
+	} else {
+		config = t.ClientConfig
+	}
+	options = append(options, "Back")
+	for ctx.Err() == nil {
+		choice, err := s.choose(ctx, "Tunnel "+name+" ("+role+")", options)
+		if err != nil {
+			return err
+		}
+		if choice < 0 {
+			return nil
+		}
+		switch options[choice] {
+		case "Edit tunnels":
+			cmd := exec.CommandContext(ctx, "nano", "--", config)
+			cmd.Stdin = s.app.in
+			cmd.Stdout, cmd.Stderr = s.app.out, s.app.errOut
+			if err := cmd.Run(); err != nil {
+				s.result(ctx, err)
 			}
+			continue
+		case "View logs":
+			err = t.Service(ctx, role, "logs", s.app.out, s.app.errOut)
+		case "Start", "Stop", "Status":
+			err = t.Service(ctx, role, strings.ToLower(options[choice]), s.app.out, s.app.errOut)
+		case "Show Join Link":
+			err = s.app.Run(ctx, []string{"link", name})
+		case "Generate TLS":
+			err = s.app.Run(ctx, []string{"tls", "generate", name})
 		default:
 			return nil
 		}

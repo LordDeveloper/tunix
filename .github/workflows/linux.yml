@@ -29,6 +29,33 @@ jobs:
           done
           (cd dist && sha256sum tunix-linux-amd64 tunix-linux-arm64 > SHA256SUMS)
           dist/tunix-linux-amd64 version | grep -Fx "build-${GITHUB_SHA}"
+      - name: Smoke-test managed services
+        run: |
+          if [[ ! -d /run/systemd/system ]]; then
+            echo 'Skipping managed-service smoke test because systemd is unavailable'
+            exit 0
+          fi
+          bin="$PWD/dist/tunix-linux-amd64"
+          cleanup() {
+            sudo systemctl stop tunix-client.actions-smoke.service tunix-actions-smoke.service || true
+          }
+          trap cleanup EXIT
+          sudo "$bin" create actions-smoke tcpmux
+          sudo "$bin" start actions-smoke
+          for ((attempt = 0; attempt < 30; attempt++)); do
+            if link="$(sudo "$bin" link actions-smoke 2>/dev/null)"; then break; fi
+            sleep 0.2
+          done
+          test -n "${link:-}"
+          echo "::add-mask::$link"
+          sudo "$bin" join "$link" | grep -Fx 'Tunnel client joined'
+          sudo test -f /etc/tunix/tunnels/actions-smoke/client.yaml
+          set +e
+          rejected="$(sudo "$bin" join "$link" 2>&1)"
+          result=$?
+          set -e
+          test "$result" -ne 0
+          grep -Fq 'error=EOF' <<< "$rejected"
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: tunix-linux

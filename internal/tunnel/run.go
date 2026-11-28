@@ -12,6 +12,7 @@ import (
 
 // Layout holds private storage for a managed tunnel.
 type Layout struct {
+	Name         string
 	State        string
 	Certificates string
 }
@@ -22,6 +23,7 @@ func Run(ctx context.Context, config string, layout Layout, stdout io.Writer) er
 		return err
 	}
 	if layout.State != "" {
+		cfg.Name = layout.Name
 		cfg.StateDir = layout.State
 		cfg.CertDir = layout.Certificates
 		if cfg.Carrier.Certificate == "public" {

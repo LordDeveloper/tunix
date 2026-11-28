@@ -3,6 +3,7 @@ package tunnel
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"math/rand/v2"
 	"net"
@@ -36,26 +37,39 @@ func (d *carrierDialer) connect(ctx context.Context, timeout time.Duration, p Pa
 		case "denied":
 			err = errDenied
 		case "busy":
-			err = errBusy
+			err = io.EOF
 		default:
 			err = errors.New("invalid carrier acknowledgement")
 		}
 	}
 	c.Close()
+	if errors.Is(err, io.ErrUnexpectedEOF) {
+		err = io.EOF
+	}
 	return nil, Packet{}, err
 }
 
-func runClient(ctx context.Context, j Join) error {
+func runClient(ctx context.Context, j Join) error { return clientLoop(ctx, j, nil) }
+func clientLoop(ctx context.Context, j Join, ready func() error) error {
+	joined := false
 	backoff := 200 * time.Millisecond
 	failures := 0
 	var stats diagnostics
 	for ctx.Err() == nil {
 		start := time.Now()
-		online, err := clientSession(ctx, j, &stats)
+		online, err := clientSessionReady(ctx, j, &stats, func() error {
+			if !joined && ready != nil {
+				if err := ready(); err != nil {
+					return err
+				}
+			}
+			joined = true
+			return nil
+		})
 		if ctx.Err() != nil {
 			return nil
 		}
-		if errors.Is(err, errDenied) {
+		if errors.Is(err, errDenied) || (!joined && (ready != nil || errors.Is(err, io.EOF))) {
 			return err
 		}
 		if online || time.Since(start) > time.Minute {
@@ -101,6 +115,9 @@ func (s *clientState) notify(p Packet) error {
 	return err
 }
 func clientSession(parent context.Context, j Join, stats *diagnostics) (bool, error) {
+	return clientSessionReady(parent, j, stats, func() error { return nil })
+}
+func clientSessionReady(parent context.Context, j Join, stats *diagnostics, ready func() error) (bool, error) {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	dialer := newCarrierDialer(j)
@@ -167,6 +184,9 @@ func clientSession(parent context.Context, j Join, stats *diagnostics) (bool, er
 	}
 	if p.Kind != "ready" {
 		return false, errors.New("server did not activate session")
+	}
+	if err := ready(); err != nil {
+		return false, err
 	}
 	slog.Info("joined server", "transport", j.Transport, "carrier", j.Carrier)
 	defer slog.Info("server session disconnected", "transport", j.Transport, "carrier", j.Carrier)

@@ -12,7 +12,7 @@ import (
 	"github.com/LordDeveloper/tunix/internal/tunnel"
 )
 
-var usage = errors.New("usage: tunix run NAME | tunix run -c server.yaml | tunix join '<link>' | tunix create NAME | tunix list | tunix start|stop|status|link NAME | tunix tls generate NAME [--rotate] | tunix update | tunix version")
+var usage = errors.New("usage: tunix run NAME | tunix run -c server.yaml | tunix join '<link>' | tunix create NAME [tcp|tcpmux] | tunix list | tunix start|stop|status|logs|link NAME | tunix tls generate NAME [--rotate] | tunix update | tunix version")
 
 type App struct {
 	version     string
@@ -46,6 +46,9 @@ func (a *App) Run(ctx context.Context, args []string) error {
 			if err != nil {
 				return err
 			}
+			if !t.Has("server") {
+				return errors.New("missing or insecure server configuration")
+			}
 			return tunnel.Run(ctx, t.Config, t.Layout(), a.out)
 		}
 		flags := flag.NewFlagSet("run", flag.ContinueOnError)
@@ -59,13 +62,53 @@ func (a *App) Run(ctx context.Context, args []string) error {
 		if len(args) != 2 {
 			return usage
 		}
-		return tunnel.Connect(ctx, args[1])
-	case "create":
+		name, data, err := tunnel.CacheLink(args[1])
+		if err != nil {
+			return err
+		}
+		if name == "" {
+			return tunnel.Connect(ctx, args[1])
+		}
+		t, unlock, err := a.store.CacheClient(ctx, name, data)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		if err := t.Service(ctx, "client", "start", io.Discard, io.Discard); err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(a.out, "Tunnel client joined")
+		return err
+	case "client-run":
 		if len(args) != 2 {
 			return usage
 		}
-		t, err := a.store.Create(args[1])
+		t, err := a.store.Open(args[1])
 		if err != nil {
+			return err
+		}
+		data, err := t.ReadClient()
+		if err != nil {
+			return err
+		}
+		err = tunnel.ConnectCached(ctx, t.Name, data, manager.NotifyReady)
+		if err != nil {
+			t.ClientFailed(err)
+		}
+		return err
+	case "create":
+		if len(args) != 2 && len(args) != 3 {
+			return usage
+		}
+		transport := "tcp"
+		if len(args) == 3 {
+			transport = args[2]
+		}
+		t, err := a.store.Create(args[1], transport)
+		if err != nil {
+			return err
+		}
+		if err := t.Register(ctx, "server", a.errOut); err != nil {
 			return err
 		}
 		_, err = fmt.Fprintf(a.out, "Created %s\nConfiguration: %s\nTLS identity: %s/identity.pem\n", t.Name, t.Config, t.Certificates)
@@ -102,7 +145,7 @@ func (a *App) Run(ctx context.Context, args []string) error {
 		}
 		_, err = fmt.Fprintf(a.out, "TLS identity: %s/identity.pem\nSHA-256: %s\n", t.Certificates, fingerprint)
 		return err
-	case "start", "stop", "status", "link":
+	case "start", "stop", "status", "logs", "link":
 		if len(args) != 2 {
 			return usage
 		}
@@ -118,7 +161,11 @@ func (a *App) Run(ctx context.Context, args []string) error {
 			_, err = fmt.Fprintln(a.out, link)
 			return err
 		}
-		return t.Service(ctx, args[0], a.out, a.errOut)
+		role := "server"
+		if !t.Has(role) && t.Has("client") {
+			role = "client"
+		}
+		return t.Service(ctx, role, args[0], a.out, a.errOut)
 	default:
 		return usage
 	}

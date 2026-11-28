@@ -39,13 +39,13 @@ Run the update with an account that can write to the executable's directory. It 
 
 ### Manage named tunnels
 
-Run `sudo tunix` to open the terminal menu. It displays the installed version and offers **Manage Tunnels**, **Create Tunnel**, and **Update**. Use the arrow keys and Enter to navigate. A numbered menu is available for plain terminals.
+Run `sudo tunix` to open the terminal menu. It displays the installed version and offers **Manage Tunnels**, **Create Tunnel**, and **Update**. Use the arrow keys and Enter to navigate. **Create Tunnel** prompts for the name and transport. **Edit tunnels** opens the selected configuration in `nano` and returns to the same menu when you exit with Ctrl+X. **View logs** shows the last 100 journal entries for the selected service. A numbered menu is available for plain terminals.
 
 The same operations are available from the command line:
 
 ```sh
-sudo tunix create office
-sudo tunix create backup
+sudo tunix create office tcpmux
+sudo tunix create backup tcp
 sudo tunix list
 sudoedit /etc/tunix/tunnels/office/server.yaml
 sudo tunix start office
@@ -54,21 +54,23 @@ sudo tunix link office
 sudo tunix stop office
 ```
 
-Set `advertise` and the forwarding destinations before starting a remote deployment. New tunnels are given TCP ports distinct from those in valid managed configuration files. Choose different carrier and forwarding bind addresses or ports for concurrent tunnels, including services managed outside tunix. Copy the output of `tunix link office` privately to the matching client and use `tunix join '<link>'`.
+Set `advertise` and the forwarding destinations before starting a remote deployment. New tunnels are given TCP ports distinct from those in valid managed configuration files. Choose different carrier and forwarding bind addresses or ports for concurrent tunnels, including services managed outside tunix. Copy the output of `tunix link office` privately to the matching client. On the client host, run `sudo tunix join '<link>'` using the current release. The command reads the name from the link, writes private `client.yaml` under `/etc/tunix/tunnels/NAME/`, registers the client unit and starts it. It prints `Tunnel client joined` after the server activates the session. When a session for that tunnel is already active, the second join exits with `EOF`. Legacy unnamed links still run a foreground client.
 
-The start, stop, and status commands use transient services on systemd (240 or newer). View diagnostics with `sudo journalctl -u tunix-office.service`. Services started this way run until stopped or rebooted. For a foreground process, use `sudo tunix run office`, which emits the link directly to stdout. An existing standalone config can still be run with `tunix run -c ./server.yaml`.
+Named tunnels use persistent systemd units on systemd 240 or newer. `create` registers the server unit, which can be started after editing the template. `join` registers and starts the client unit. View diagnostics with `sudo tunix logs office`. To enable a unit at boot explicitly, run `sudo systemctl enable tunix-office.service` on the server or `sudo systemctl enable tunix-client.office.service` on the client. For a foreground process, use `sudo tunix run office`, which emits the link directly to stdout. An existing standalone config can still be run with `tunix run -c ./server.yaml`.
 
 ```text
 /etc/tunix/
 └── tunnels/
     └── office/
-        ├── server.yaml
+        ├── server.yaml           # Server host
+        ├── client.yaml           # Client host
         ├── certificates/
         │   └── identity.pem
         ├── state/
         │   └── join.key
         └── runtime/
-            └── join.link
+            ├── join.link         # Server unit
+            └── tunix-*.service   # Registered unit
 ```
 
 The pinned PEM is created with the tunnel. The join credential is created on first startup and the service writes its join link to a private file. For named tunnels, tunix keeps the state under the tunnel's own directory. In public-certificate mode, put the PEM files under `certificates/` and reference them relative to `server.yaml`, for example `certificates/fullchain.pem` and `certificates/privkey.pem`.

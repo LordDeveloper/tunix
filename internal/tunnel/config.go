@@ -17,6 +17,7 @@ import (
 )
 
 type Settings struct {
+	Name      string `yaml:"-"`
 	Listen    string `yaml:"listen"`
 	Advertise string `yaml:"advertise"`
 	Transport string `yaml:"transport"`

@@ -304,7 +304,6 @@ func (s *server) control(c net.Conn) {
 		s.mu.Unlock()
 		cancel()
 		s.stats.sessionRejected.Add(1)
-		sendPacket(c, Packet{Kind: "busy"})
 		slog.Debug("client session rejected", "reason", "active_session", "transport", s.cfg.Transport)
 		return
 	}
@@ -552,4 +551,3 @@ func (s *server) acceptUDP(f forwarder) {
 }
 
 var errDenied = errors.New("join credential rejected")
-var errBusy = errors.New("server already has an active client")

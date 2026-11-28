@@ -16,14 +16,14 @@ import (
 func TestManagedLayout(t *testing.T) {
 	store := Store{Root: t.TempDir()}
 	for _, invalid := range []string{"../escape", "bad/name", "-bad", ""} {
-		if _, err := store.Create(invalid); err == nil {
+		if _, err := store.Create(invalid, "tcp"); err == nil {
 			t.Errorf("accepted name %q", invalid)
 		}
 	}
 	var group sync.WaitGroup
 	for _, name := range []string{"east", "west"} {
 		group.Go(func() {
-			if _, err := store.Create(name); err != nil {
+			if _, err := store.Create(name, "tcp"); err != nil {
 				t.Error(err)
 			}
 		})
@@ -59,19 +59,19 @@ func TestManagedLayout(t *testing.T) {
 			}
 		}
 	}
-	if _, err := store.Create("east"); err == nil {
+	if _, err := store.Create("east", "tcp"); err == nil {
 		t.Fatal("overwrote existing tunnel")
 	}
 }
 
-func TestTransientServiceCommand(t *testing.T) {
+func TestPersistentServiceCommand(t *testing.T) {
 	store := Store{Root: t.TempDir()}
-	service, err := store.Create("alpha")
+	service, err := store.Create("alpha", "tcp")
 	if err != nil {
 		t.Fatal(err)
 	}
 	bin := t.TempDir()
-	for _, name := range []string{"systemd-run", "systemctl"} {
+	for _, name := range []string{"systemctl"} {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\nprintf '%s\\n' \"$@\"\n"), 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -79,15 +79,20 @@ func TestTransientServiceCommand(t *testing.T) {
 	t.Setenv("PATH", bin)
 	var output bytes.Buffer
 	for _, action := range []string{"start", "status", "stop"} {
-		if err := service.Service(context.Background(), action, &output, &output); err != nil {
+		if err := service.Service(context.Background(), "server", action, &output, &output); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for _, want := range []string{"--unit=tunix-alpha.service", "--property=StandardOutput=truncate:" + service.LinkFile, "run\nalpha\n", "status\ntunix-alpha.service", "stop\ntunix-alpha.service"} {
+	for _, want := range []string{"start\ntunix-alpha.service", "status\ntunix-alpha.service", "stop\ntunix-alpha.service"} {
 		if !strings.Contains(output.String(), want) {
 			t.Errorf("missing %q in %s", want, output.String())
 		}
 	}
+	unit, err := os.ReadFile(filepath.Join(service.Runtime, service.Unit("server")))
+	if err != nil || !strings.Contains(string(unit), "StandardOutput=truncate:"+service.LinkFile) || !strings.Contains(string(unit), " run alpha") {
+		t.Fatalf("unit %s: %v", unit, err)
+	}
+
 	if err := os.WriteFile(service.LinkFile, []byte("tunix://test\n"), 0600); err != nil {
 		t.Fatal(err)
 	}

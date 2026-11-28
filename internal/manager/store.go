@@ -22,6 +22,7 @@ type Tunnel struct {
 	Name         string
 	Directory    string
 	Config       string
+	ClientConfig string
 	State        string
 	Certificates string
 	Runtime      string
@@ -35,7 +36,7 @@ func (s Store) paths(name string) (Tunnel, error) {
 		return Tunnel{}, errors.New("tunnel name must contain 1–63 ASCII letters, digits, underscores or hyphens and start with a letter or digit")
 	}
 	dir := filepath.Join(s.Root, "tunnels", name)
-	return Tunnel{Name: name, Directory: dir, Config: filepath.Join(dir, "server.yaml"), State: filepath.Join(dir, "state"),
+	return Tunnel{Name: name, Directory: dir, Config: filepath.Join(dir, "server.yaml"), ClientConfig: filepath.Join(dir, "client.yaml"), State: filepath.Join(dir, "state"),
 		Certificates: filepath.Join(dir, "certificates"), Runtime: filepath.Join(dir, "runtime"), LinkFile: filepath.Join(dir, "runtime", "join.link")}, nil
 }
 
@@ -80,17 +81,26 @@ func (s Store) Open(name string) (Tunnel, error) {
 			return t, fmt.Errorf("open tunnel %s: %w", name, err)
 		}
 	}
-	fi, err := os.Lstat(t.Config)
-	if err != nil {
-		return t, err
-	}
-	if !fi.Mode().IsRegular() || fi.Mode().Perm()&0022 != 0 {
-		return t, fmt.Errorf("invalid config file %s", t.Config)
-	}
 	return t, nil
 }
 
-func (s Store) Create(name string) (Tunnel, error) {
+func (t Tunnel) Has(role string) bool {
+	path := t.Config
+	if role == "client" {
+		path = t.ClientConfig
+	}
+	fi, err := os.Lstat(path)
+	mask := os.FileMode(0022)
+	if role == "client" {
+		mask = 0077
+	}
+	return err == nil && fi.Mode().IsRegular() && fi.Mode().Perm()&mask == 0
+}
+
+func (s Store) Create(name, transport string) (Tunnel, error) {
+	if transport != "tcp" && transport != "tcpmux" {
+		return Tunnel{}, errors.New("transport must be tcp or tcpmux")
+	}
 	t, err := s.paths(name)
 	if err != nil {
 		return t, err
@@ -148,14 +158,14 @@ func (s Store) Create(name string) (Tunnel, error) {
 	config := fmt.Sprintf(`# Replace the advertised loopback endpoint before allowing remote clients.
 listen: "0.0.0.0:%s"
 advertise: "127.0.0.1:%s"
-transport: tcp
+transport: %s
 carrier:
   type: wss
   path: "/tunix"
   certificate: auto
 forwarders:
   - "tcp://%s=15041"
-`, listen, listen, forward)
+`, listen, listen, transport, forward)
 	if err := os.WriteFile(filepath.Join(stage, "server.yaml"), []byte(config), 0600); err != nil {
 		return t, err
 	}
@@ -179,7 +189,7 @@ func availablePort(reserved map[string]bool, first, last int) string {
 }
 
 func (t Tunnel) Layout() tunnel.Layout {
-	return tunnel.Layout{State: t.State, Certificates: t.Certificates}
+	return tunnel.Layout{Name: t.Name, State: t.State, Certificates: t.Certificates}
 }
 
 func (t Tunnel) JoinLink() (string, error) {

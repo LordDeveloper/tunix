@@ -25,6 +25,7 @@ import (
 )
 
 type Join struct {
+	Name      string `json:"name,omitempty"`
 	V         int    `json:"v"`
 	Endpoint  string `json:"endpoint"`
 	Transport string `json:"transport"`
@@ -197,7 +198,7 @@ func RotateTLS(dir string) (string, error) {
 }
 
 func identity(c Settings) (Join, *tls.Config, error) {
-	j := Join{V: 1, Endpoint: c.Advertise, Transport: c.Transport, Carrier: c.Carrier.Type, Path: c.Carrier.Path}
+	j := Join{V: 1, Name: c.Name, Endpoint: c.Advertise, Transport: c.Transport, Carrier: c.Carrier.Type, Path: c.Carrier.Path}
 	if err := privateDirectory(c.StateDir); err != nil {
 		return j, nil, err
 	}
