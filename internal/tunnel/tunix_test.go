@@ -327,24 +327,17 @@ func TestPairing(t *testing.T) {
 	}
 }
 
-func TestBindRollbackAndIdentity(t *testing.T) {
+func TestCarrierBindRequiredAndIdentity(t *testing.T) {
 	occupied, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer occupied.Close()
-	good := freePort(t)
-	cfg := fixture(t, "tcp", "tls", "tcp://"+good, fmt.Sprintf("tcp://%d", occupied.Addr().(*net.TCPAddr).Port))
+	cfg := fixture(t, "tcp", "tls", "tcp://"+freePort(t))
+	cfg.Listen = occupied.Addr().String()
 	if s, err := bindServer(cfg); err == nil {
 		s.closeListeners()
-		t.Fatal("bound occupied port")
-	}
-	for _, addr := range []string{cfg.Listen, net.JoinHostPort("127.0.0.1", good)} {
-		l, err := net.Listen("tcp4", addr)
-		if err != nil {
-			t.Fatal(err)
-		}
-		l.Close()
+		t.Fatal("bound occupied carrier")
 	}
 	a, _, err := identity(cfg)
 	if err != nil {
@@ -644,5 +637,58 @@ func TestDefaultMappingAddresses(t *testing.T) {
 	n, err := conn.Read(buf[:])
 	if err != nil || string(buf[:n]) != "Uudp" {
 		t.Fatalf("UDP: %q %v", buf[:n], err)
+	}
+}
+
+func TestBusyForwardersRecoverWithoutRestart(t *testing.T) {
+	tcpBusy, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tcpBusy.Close()
+	udpBusy, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer udpBusy.Close()
+	tcpPort := portOf(tcpBusy.Addr().String())
+	udpPort := portOf(udpBusy.LocalAddr().String())
+	tcpTarget := tcpBackend(t, func(c *net.TCPConn) {
+		b, e := io.ReadAll(c)
+		if e == nil {
+			c.Write(b)
+		}
+	})
+	udpTarget := udpBackend(t, 'U')
+	healthy := freePort(t)
+	cfg := fixture(t, "tcp", "tls", "tcp://"+healthy+"="+tcpTarget, "tcp://"+tcpPort+"="+tcpTarget, "udp://"+udpPort+"="+udpTarget)
+	srv := startFixture(t, cfg)
+	startClient(t, srv)
+	original := srv.active()
+	if reply, _, err := request(healthy, []byte("ok")); err != nil || string(reply) != "ok" {
+		t.Fatalf("healthy forwarder: %q %v", reply, err)
+	}
+	tcpBusy.Close()
+	udpBusy.Close()
+	eventually(t, func() bool {
+		reply, _, err := request(tcpPort, []byte("recovered"))
+		return err == nil && string(reply) == "recovered"
+	})
+	conn, err := net.Dial("udp4", net.JoinHostPort("127.0.0.1", udpPort))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	eventually(t, func() bool {
+		conn.SetDeadline(time.Now().Add(100 * time.Millisecond))
+		if _, err := conn.Write([]byte("udp")); err != nil {
+			return false
+		}
+		var reply [16]byte
+		n, err := conn.Read(reply[:])
+		return err == nil && string(reply[:n]) == "Uudp"
+	})
+	if srv.active() != original {
+		t.Fatal("forwarders did not recover on the original session")
 	}
 }

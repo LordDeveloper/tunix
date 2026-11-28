@@ -67,9 +67,7 @@ func Run(ctx context.Context, config string, layout Layout, stdout io.Writer, re
 		return err
 	}
 	slog.Info("server ready", "listen", cfg.Listen, "transport", cfg.Transport, "carrier", cfg.Carrier.Type, "certificate_mode", cfg.Carrier.Certificate)
-	for _, r := range cfg.Rules {
-		slog.Info("forwarder ready", "network", r.Network, "rule", net.JoinHostPort(r.BindIP, r.Port), "destination", r.Target, "proxy_v2", r.Proxy)
-	}
+
 	if _, err = fmt.Fprintln(stdout, srv.join.link()); err != nil {
 		srv.closeListeners()
 		return err

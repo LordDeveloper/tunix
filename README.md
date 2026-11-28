@@ -170,7 +170,7 @@ For TCP rules, `pp` means PROXY protocol. `pp=1` places one PROXY v2 header befo
 | `max_flows` | `1024` | Concurrent pending and active TCP flows per session. Range is 1–8192. |
 | `max_udp_associations` | `1024` | UDP associations per side per session. Range is 1–8192. |
 
-Durations use Go units such as `250ms`, `15s`, and `1m`. Configuration rejects unknown keys and duplicate listeners. All listeners must bind successfully before the link is emitted.
+Durations use Go units such as `250ms`, `15s`, and `1m`. Configuration rejects unknown keys and duplicate listeners. The carrier listener must bind before the join link is emitted. If a forwarding socket cannot bind, tunix logs the failed rule, serves the remaining rules and retries the failed socket with backoff. Once the socket becomes available, that rule starts forwarding without restarting the tunnel.
 
 ### WSS on port 443 with a publicly trusted certificate
 

@@ -48,6 +48,7 @@ type server struct {
 	stats     diagnostics
 	handshake chan struct{}
 	ctx       context.Context
+	cancel    context.CancelFunc
 }
 type forwarder struct {
 	rule Rule
@@ -77,25 +78,84 @@ func bindServer(c Settings) (*server, error) {
 	}
 	s.carrier = &carrierListener{Listener: raw, slots: make(chan struct{}, c.MaxFlows+128), transport: c.Transport, carrier: c.Carrier.Type}
 	for _, r := range c.Rules {
-		f := forwarder{rule: r}
-		addr := net.JoinHostPort(r.BindIP, r.Port)
-		network := listenNetwork(r.Network, r.BindIP)
-		if r.Network == "tcp" {
-			f.tcp, err = net.Listen(network, addr)
-		} else {
-			var endpoint *net.UDPAddr
-			endpoint, err = net.ResolveUDPAddr(network, addr)
-			if err == nil {
-				f.udp, err = net.ListenUDP(network, endpoint)
-			}
-		}
+		f, err := bindForwarder(r)
 		if err != nil {
-			s.closeListeners()
-			return nil, fmt.Errorf("bind %s forwarder %s: %w", r.Network, addr, err)
+			f.logBindFailure(err, time.Second)
+		} else {
+			f.logReady()
 		}
 		s.bound = append(s.bound, f)
 	}
 	return s, nil
+}
+
+func bindForwarder(r Rule) (forwarder, error) {
+	f := forwarder{rule: r}
+	addr := net.JoinHostPort(r.BindIP, r.Port)
+	network := listenNetwork(r.Network, r.BindIP)
+	if r.Network == "tcp" {
+		var err error
+		f.tcp, err = net.Listen(network, addr)
+		return f, err
+	}
+	endpoint, err := net.ResolveUDPAddr(network, addr)
+	if err == nil {
+		f.udp, err = net.ListenUDP(network, endpoint)
+	}
+	return f, err
+}
+
+func (f forwarder) logReady() {
+	r := f.rule
+	slog.Info("forwarder ready", "network", r.Network, "rule", net.JoinHostPort(r.BindIP, r.Port), "destination", r.Target, "proxy_v2", r.Proxy)
+}
+
+func (f forwarder) logBindFailure(err error, retry time.Duration) {
+	r := f.rule
+	slog.Warn("forwarder unavailable; will retry", "network", r.Network, "rule", net.JoinHostPort(r.BindIP, r.Port), "destination", r.Target, "retry_in_ms", retry.Milliseconds(), "error", err)
+}
+
+func (s *server) serveForwarder(f forwarder) {
+	delay := time.Second
+	lastWarning := time.Now()
+	for {
+		if f.tcp != nil || f.udp != nil {
+			stop := context.AfterFunc(s.ctx, f.close)
+			if f.tcp != nil {
+				s.acceptTCP(f)
+			} else {
+				s.acceptUDP(f)
+			}
+			stop()
+			f.close()
+			if s.ctx.Err() != nil {
+				return
+			}
+			f = forwarder{rule: f.rule}
+			delay = time.Second
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-s.ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		if s.ctx.Err() != nil {
+			return
+		}
+		var err error
+		f, err = bindForwarder(f.rule)
+		if err == nil {
+			f.logReady()
+			continue
+		}
+		delay = min(delay*2, 30*time.Second)
+		if time.Since(lastWarning) >= 30*time.Second {
+			f.logBindFailure(err, delay)
+			lastWarning = time.Now()
+		}
+	}
 }
 
 func (s *server) closeListeners() {
@@ -105,14 +165,11 @@ func (s *server) closeListeners() {
 	}
 }
 func (s *server) start(ctx context.Context) {
-	s.ctx = ctx
+	s.ctx, s.cancel = context.WithCancel(ctx)
+	ctx = s.ctx
 	s.launch(s.serveCarrier)
 	for _, f := range s.bound {
-		if f.tcp != nil {
-			s.launch(func() { s.acceptTCP(f) })
-		} else {
-			s.launch(func() { s.acceptUDP(f) })
-		}
+		s.launch(func() { s.serveForwarder(f) })
 	}
 	s.launch(func() {
 		tick := time.NewTicker(30 * time.Second)
@@ -136,6 +193,7 @@ func (s *server) launch(fn func()) {
 	go func() { defer s.workers.Done(); fn() }()
 }
 func (s *server) stop() {
+	s.cancel()
 	s.closeListeners()
 	s.workers.Wait()
 }
