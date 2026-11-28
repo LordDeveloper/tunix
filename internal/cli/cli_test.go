@@ -191,6 +191,10 @@ func listen(t *testing.T) net.Listener {
 
 func TestMenuRandomNameAndJoin(t *testing.T) {
 	commands(t, map[string]string{"systemctl": `[ "$1" != is-active ]`})
+	host := defaultServerIP()
+	if host == "" {
+		t.Skip("no usable network address")
+	}
 	var stdout, stderr bytes.Buffer
 	create := New("test-build", strings.NewReader("2\n\n1\n\n\n5\n"), &stdout, &stderr)
 	create.store.Root = t.TempDir()
@@ -208,6 +212,10 @@ func TestMenuRandomNameAndJoin(t *testing.T) {
 	server, err := create.store.Open(names[0])
 	if err != nil {
 		t.Fatal(err)
+	}
+	config, err := os.ReadFile(server.Config)
+	if err != nil || !strings.Contains(string(config), fmt.Sprintf("advertise: %q", net.JoinHostPort(host, "8443"))) {
+		t.Fatalf("generated config is missing the suggested endpoint: %s (%v)", config, err)
 	}
 	link, err := server.JoinLink("")
 	if err != nil {

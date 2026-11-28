@@ -61,7 +61,18 @@ func (a *App) menu(ctx context.Context) error {
 					var port, host string
 					port, err = s.prompt(ctx, "Tunnel port [automatic]")
 					if err == nil {
-						host, err = s.prompt(ctx, "Server IP or hostname [local only]")
+						suggested := defaultServerIP()
+						label := "Server IP or hostname"
+						if suggested != "" {
+							label += " [" + suggested + "]"
+						}
+						host, err = s.prompt(ctx, label)
+						if err == nil && host == "" {
+							host = suggested
+							if host == "" {
+								err = errors.New("enter the server IP or hostname")
+							}
+						}
 					}
 					if err == nil {
 						err = a.create(ctx, name, options[transport], port, host)

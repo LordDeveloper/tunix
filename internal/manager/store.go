@@ -173,12 +173,16 @@ func (s Store) CreateWithOptions(name, transport, requestedPort, advertisedHost 
 		}
 	}
 	advertise := ""
+	bindHost := "0.0.0.0"
 	if advertisedHost != "" {
 		host := strings.TrimPrefix(strings.TrimSuffix(advertisedHost, "]"), "[")
+		if ip := net.ParseIP(host); ip != nil && ip.To4() == nil {
+			bindHost = "::"
+		}
 		advertise = fmt.Sprintf("advertise: %q\n", net.JoinHostPort(host, listen))
 	}
 	config := fmt.Sprintf(`# Use tunix link NAME HOST:PORT to share a reachable address.
-listen: "0.0.0.0:%s"
+listen: %q
 %stransport: %s
 carrier:
   type: wss
@@ -186,7 +190,7 @@ carrier:
   certificate: auto
 forwarders:
   - "tcp://%s=15041"
-`, listen, advertise, transport, forward)
+`, net.JoinHostPort(bindHost, listen), advertise, transport, forward)
 	if err := os.WriteFile(filepath.Join(stage, "server.yaml"), []byte(config), 0600); err != nil {
 		return t, err
 	}
