@@ -32,7 +32,7 @@ jobs:
             sudo systemctl stop tunix-client.actions-smoke.service tunix-actions-smoke.service || true
           }
           trap cleanup EXIT
-          sudo "$bin" create actions-smoke tcpmux
+          sudo "$bin" create actions-smoke tcpmux > /dev/null
           link="$(sudo "$bin" link actions-smoke)"
           test -n "$link"
           echo "::add-mask::$link"
@@ -82,6 +82,22 @@ jobs:
             wait_rtt "$server" "$new_server"
             wait_rtt "$client" "$new_client"
           done
+          old_client="$(pid "$client")"
+          client_rtts() {
+            sudo journalctl --no-pager -u "$client" "_PID=$old_client" -o cat |
+              awk '/rtt_us=/ { n++ } END { print n+0 }'
+          }
+          before="$(client_rtts)"
+          sudo "$bin" stop actions-smoke
+          sleep 0.5
+          [[ "$(pid "$client")" == "$old_client" ]]
+          sudo "$bin" start actions-smoke
+          for ((attempt = 0; attempt < 50; attempt++)); do
+            if [[ "$(client_rtts)" -gt "$before" ]]; then break; fi
+            sleep 0.2
+          done
+          [[ "$(pid "$client")" == "$old_client" ]]
+          [[ "$(client_rtts)" -gt "$before" ]]
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: tunix-linux
