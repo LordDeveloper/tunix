@@ -36,13 +36,18 @@ jobs:
           link="$(sudo "$bin" link actions-smoke)"
           test -n "$link"
           echo "::add-mask::$link"
-          timeout 30s sudo "$bin" join "$link" > join.out &
-          joining=$!
-          sleep 0.5
-          kill -0 "$joining"
+          server=tunix-actions-smoke.service
+          client=tunix-client.actions-smoke.service
+          sudo systemctl is-active --quiet "$server"
+          sudo "$bin" stop actions-smoke
+          timeout 5s sudo "$bin" join "$link" > join.out
+          grep -Fx 'Client joined to actions-smoke tunnel' join.out
           sudo "$bin" start actions-smoke
-          wait "$joining"
-          grep -Fx 'Tunnel client joined' join.out
+          for ((attempt = 0; attempt < 60; attempt++)); do
+            if sudo systemctl is-active --quiet "$client"; then break; fi
+            sleep 0.2
+          done
+          sudo systemctl is-active --quiet "$client"
           for file in /etc/systemd/system/tunix-actions-smoke.service /etc/systemd/system/tunix-client.actions-smoke.service; do
             sudo test -f "$file"
             sudo test ! -L "$file"
@@ -56,8 +61,6 @@ jobs:
           set -e
           test "$result" -ne 0
           grep -Fq 'error=EOF' <<< "$rejected"
-          server=tunix-actions-smoke.service
-          client=tunix-client.actions-smoke.service
           pid() { sudo systemctl show --property=MainPID --value "$1"; }
           wait_rtt() {
             local unit="$1" process="$2"

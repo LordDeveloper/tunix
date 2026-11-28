@@ -74,10 +74,10 @@ func (a *App) Run(ctx context.Context, args []string) error {
 			return err
 		}
 		defer unlock()
-		if err := t.Service(ctx, "client", "start", io.Discard, io.Discard); err != nil {
+		if err := t.StartInBackground(ctx, "client", io.Discard, io.Discard); err != nil {
 			return err
 		}
-		_, err = fmt.Fprintln(a.out, "Tunnel client joined")
+		_, err = fmt.Fprintf(a.out, "Client joined to %s tunnel\n", name)
 		return err
 	case "client-run":
 		if len(args) != 2 {
@@ -183,7 +183,7 @@ func (a *App) create(ctx context.Context, name, transport, port, host string) er
 	if err != nil {
 		return err
 	}
-	if err := t.Register(ctx, "server", a.errOut); err != nil {
+	if err := t.Service(ctx, "server", "start", io.Discard, a.errOut); err != nil {
 		return err
 	}
 	link, err := t.JoinLink("")

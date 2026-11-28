@@ -52,7 +52,7 @@ func (s Store) CacheClient(ctx context.Context, name string, data []byte) (Tunne
 			return t, nil, err
 		}
 	}
-	if t.Active(ctx, "client") {
+	if t.Starting(ctx, "client") {
 		return t, nil, io.EOF
 	}
 	existing, err := t.ReadClient()

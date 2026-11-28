@@ -169,6 +169,38 @@ func (t Tunnel) Active(ctx context.Context, role string) bool {
 	return command(ctx, io.Discard, io.Discard, "systemctl", "is-active", "--quiet", t.Unit(role)) == nil
 }
 
+// Starting reports a service that is active, activating, or has a queued job.
+func (t Tunnel) Starting(ctx context.Context, role string) bool {
+	var status strings.Builder
+	if err := command(ctx, &status, io.Discard, "systemctl", "show", "--property=ActiveState", "--property=Job", t.Unit(role)); err != nil {
+		return false
+	}
+	for _, line := range strings.Split(status.String(), "\n") {
+		key, value, _ := strings.Cut(line, "=")
+		switch key {
+		case "ActiveState":
+			if value == "active" || value == "activating" || value == "reloading" {
+				return true
+			}
+		case "Job":
+			if value != "" && value != "0" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (t Tunnel) StartInBackground(ctx context.Context, role string, stdout, stderr io.Writer) error {
+	if err := t.Register(ctx, role, stderr); err != nil {
+		return err
+	}
+	if err := command(ctx, stdout, stderr, "systemctl", "--no-block", "start", t.Unit(role)); err != nil {
+		return fmt.Errorf("queue start for %s: %w", t.Unit(role), err)
+	}
+	return nil
+}
+
 func (t Tunnel) Service(ctx context.Context, role, action string, stdout, stderr io.Writer) error {
 	unit := t.Unit(role)
 	if !t.Has(role) {
@@ -181,10 +213,7 @@ func (t Tunnel) Service(ctx context.Context, role, action string, stdout, stderr
 		case "active", "activating", "reloading":
 			return t.Service(ctx, role, "stop", stdout, stderr)
 		}
-		if err := t.Register(ctx, role, stderr); err != nil {
-			return err
-		}
-		return command(ctx, stdout, stderr, "systemctl", "--no-block", "start", unit)
+		return t.StartInBackground(ctx, role, stdout, stderr)
 	}
 	if action == "restart" {
 		if err := t.Register(ctx, role, stderr); err != nil {

@@ -135,7 +135,7 @@ func TestTwoNamedTunnels(t *testing.T) {
 			join := New("dev", strings.NewReader(""), &stdout, io.Discard)
 			join.store.Root = root
 			join.store.UnitDir = t.TempDir()
-			if err := join.Run(ctx, []string{"join", link}); err != nil || stdout.String() != "Tunnel client joined\n" {
+			if err := join.Run(ctx, []string{"join", link}); err != nil || stdout.String() != "Client joined to "+name+" tunnel\n" {
 				t.Fatalf("join: %v %q", err, stdout.String())
 			}
 			wg.Go(func() {
@@ -190,7 +190,11 @@ func listen(t *testing.T) net.Listener {
 }
 
 func TestMenuRandomNameAndJoin(t *testing.T) {
-	commands(t, map[string]string{"systemctl": `[ "$1" != is-active ]`})
+	commands(t, map[string]string{"systemctl": `
+    case "$*" in
+     *"--no-pager start tunix-client."*) exit 1 ;;
+     *) exit 0 ;;
+    esac`})
 	host := defaultServerIP()
 	if host == "" {
 		t.Skip("no usable network address")
@@ -228,7 +232,7 @@ func TestMenuRandomNameAndJoin(t *testing.T) {
 	if err := client.Run(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
-	if stderr.Len() != 0 || !strings.Contains(stdout.String(), "Tunnel client joined") || strings.Contains(stdout.String(), link) {
+	if stderr.Len() != 0 || !strings.Contains(stdout.String(), "Client joined to "+names[0]+" tunnel") || strings.Contains(stdout.String(), link) {
 		t.Fatalf("join output: %s %s", stdout.String(), stderr.String())
 	}
 	managed, err := client.store.Open(names[0])
