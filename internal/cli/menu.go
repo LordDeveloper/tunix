@@ -58,7 +58,14 @@ func (a *App) menu(ctx context.Context) error {
 				options := []string{"tcp", "tcpmux", "Back"}
 				transport, err = s.choose(ctx, "Transport", options)
 				if err == nil && transport >= 0 && transport < 2 {
-					err = a.Run(ctx, []string{"create", name, options[transport]})
+					var port, host string
+					port, err = s.prompt(ctx, "Tunnel port [automatic]")
+					if err == nil {
+						host, err = s.prompt(ctx, "Server IP or hostname [local only]")
+					}
+					if err == nil {
+						err = a.create(ctx, name, options[transport], port, host)
+					}
 				}
 			}
 			if errors.Is(err, io.EOF) {
@@ -88,17 +95,17 @@ func (a *App) menu(ctx context.Context) error {
 }
 
 func (s screen) manage(ctx context.Context) error {
-	names, err := s.app.store.List()
-	if err != nil {
-		s.result(ctx, err)
-		return nil
-	}
-	if len(names) == 0 {
-		fmt.Fprintln(s.app.out, "No managed tunnels. Use Create Tunnel to add one.")
-		s.result(ctx, nil)
-		return nil
-	}
 	for ctx.Err() == nil {
+		names, err := s.app.store.List()
+		if err != nil {
+			s.result(ctx, err)
+			return nil
+		}
+		if len(names) == 0 {
+			fmt.Fprintln(s.app.out, "No managed tunnels. Use Create Tunnel to add one.")
+			s.result(ctx, nil)
+			return nil
+		}
 		selected, err := s.choose(ctx, "Manage Tunnels", append(names, "Back"))
 		if errors.Is(err, io.EOF) || errors.Is(err, context.Canceled) {
 			return err
@@ -144,13 +151,13 @@ func (s screen) manageTunnel(ctx context.Context, name string) error {
 		role = roles[choice]
 	}
 	config := t.Config
-	options := []string{"Edit tunnels", "View logs", "Start", "Stop", "Status"}
+	options := []string{"Edit tunnels", "View logs", "Stop/Start", "Status"}
 	if role == "server" {
 		options = append(options, "Get join link", "TLS Certificates")
 	} else {
 		config = t.ClientConfig
 	}
-	options = append(options, "Restart", "Back")
+	options = append(options, "Restart", "Delete", "Back")
 	for ctx.Err() == nil {
 		choice, err := s.choose(ctx, "Tunnel "+name+" ("+role+")", options)
 		if err != nil {
@@ -170,13 +177,30 @@ func (s screen) manageTunnel(ctx context.Context, name string) error {
 			continue
 		case "View logs":
 			err = t.Service(ctx, role, "logs", s.app.out, s.app.errOut)
-		case "Start", "Stop", "Status", "Restart":
+		case "Stop/Start":
+			err = t.Service(ctx, role, "toggle", s.app.out, s.app.errOut)
+		case "Status", "Restart":
 			err = t.Service(ctx, role, strings.ToLower(options[choice]), s.app.out, s.app.errOut)
 		case "Get join link":
 			err = s.app.Run(ctx, []string{"link", name})
 		case "TLS Certificates":
 			if err := s.certificates(ctx, name); err != nil {
 				return err
+			}
+			continue
+		case "Delete":
+			answer, promptErr := s.prompt(ctx, "Delete "+name+" ("+role+")? [y/N]")
+			if promptErr != nil {
+				return promptErr
+			}
+			if strings.EqualFold(answer, "y") {
+				if err := t.Delete(ctx, role, s.app.errOut); err != nil {
+					s.result(ctx, err)
+					continue
+				}
+				fmt.Fprintf(s.app.out, "Tunnel %s (%s) deleted.\n", name, role)
+				s.result(ctx, nil)
+				return nil
 			}
 			continue
 		default:

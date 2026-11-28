@@ -100,19 +100,7 @@ func (a *App) Run(ctx context.Context, args []string) error {
 		if len(args) == 3 {
 			transport = args[2]
 		}
-		t, err := a.store.Create(args[1], transport)
-		if err != nil {
-			return err
-		}
-		if err := t.Register(ctx, "server", a.errOut); err != nil {
-			return err
-		}
-		link, err := t.JoinLink("")
-		if err != nil {
-			return err
-		}
-		_, err = fmt.Fprintf(a.out, "Tunnel %s created.\nJoin link: %s\n", t.Name, link)
-		return err
+		return a.create(ctx, args[1], transport, "", "")
 	case "list":
 		if len(args) != 1 {
 			return usage
@@ -188,4 +176,20 @@ func (a *App) Run(ctx context.Context, args []string) error {
 	default:
 		return usage
 	}
+}
+
+func (a *App) create(ctx context.Context, name, transport, port, host string) error {
+	t, err := a.store.CreateWithOptions(name, transport, port, host)
+	if err != nil {
+		return err
+	}
+	if err := t.Register(ctx, "server", a.errOut); err != nil {
+		return err
+	}
+	link, err := t.JoinLink("")
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(a.out, "Tunnel %s created.\nJoin link: %s\n", t.Name, link)
+	return err
 }

@@ -2,6 +2,7 @@ package manager
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -43,7 +44,8 @@ func (t Tunnel) Register(ctx context.Context, role string, stderr io.Writer) err
 	if role == "server" {
 		verb, output, timeout = "run", "null", "30s"
 	}
-	data := fmt.Sprintf(`[Unit]
+	data := fmt.Sprintf(`# Managed by tunix
+[Unit]
 Description=Tunix %s %s
 After=network.target
 StartLimitIntervalSec=0
@@ -63,20 +65,89 @@ RestartForceExitStatus=43
 [Install]
 WantedBy=multi-user.target
 `, role, t.Name, quote(executable), verb, t.Name, output, timeout)
-	path := filepath.Join(t.Directory, unit)
-	if previous, err := os.ReadFile(path); err != nil || string(previous) != data {
-		if err := atomicFile(path, []byte(data)); err != nil {
+	path := filepath.Join(t.UnitDir, unit)
+	legacy, _ := os.Readlink(path)
+	previous, exists, err := t.ownedUnit(role)
+	if err != nil {
+		return err
+	}
+	if !exists || string(previous) != data {
+		if err := atomicFileMode(path, []byte(data), 0644); err != nil {
 			return err
 		}
 	}
-	args := []string{"link", path}
-	if target, err := os.Readlink(filepath.Join("/etc/systemd/system", unit)); err == nil && target == filepath.Join(t.Directory, "runtime", unit) {
-		args = append([]string{"--force"}, args...)
+
+	if err := command(ctx, io.Discard, stderr, "systemctl", "daemon-reload"); err != nil {
+		return err
 	}
-	if err := command(ctx, io.Discard, stderr, "systemctl", args...); err != nil {
-		return fmt.Errorf("register %s: %w", unit, err)
+	if legacy == filepath.Join(t.Directory, unit) || legacy == filepath.Join(t.Directory, "runtime", unit) {
+		if err := os.Remove(legacy); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
 	}
-	return command(ctx, io.Discard, stderr, "systemctl", "daemon-reload")
+	return nil
+}
+
+func (t Tunnel) ownedUnit(role string) ([]byte, bool, error) {
+	unit := t.Unit(role)
+	path := filepath.Join(t.UnitDir, unit)
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		target, err := os.Readlink(path)
+		if err != nil {
+			return nil, false, err
+		}
+		if target == filepath.Join(t.Directory, unit) || target == filepath.Join(t.Directory, "runtime", unit) {
+			return nil, true, nil
+		}
+	} else if info.Mode().IsRegular() {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, false, err
+		}
+		if strings.HasPrefix(string(data), "# Managed by tunix\n") {
+			return data, true, nil
+		}
+	}
+	return nil, false, fmt.Errorf("systemd unit %s is not managed by tunix", unit)
+}
+
+func (t Tunnel) Delete(ctx context.Context, role string, stderr io.Writer) error {
+	_, exists, err := t.ownedUnit(role)
+	if err != nil {
+		return err
+	}
+	if exists {
+		unit := t.Unit(role)
+		if err := command(ctx, io.Discard, stderr, "systemctl", "disable", "--now", unit); err != nil {
+			return err
+		}
+		if err := os.Remove(filepath.Join(t.UnitDir, unit)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if err := command(ctx, io.Discard, stderr, "systemctl", "daemon-reload"); err != nil {
+			return err
+		}
+	}
+	if role == "client" && t.Has("server") {
+		return os.Remove(t.ClientConfig)
+	}
+	if role == "server" && t.Has("client") {
+		if err := os.Remove(t.Config); err != nil {
+			return err
+		}
+		if err := os.RemoveAll(t.Certificates); err != nil {
+			return err
+		}
+		return os.Mkdir(t.Certificates, 0700)
+	}
+	return os.RemoveAll(t.Directory)
 }
 
 func (t Tunnel) Active(ctx context.Context, role string) bool {
@@ -87,6 +158,18 @@ func (t Tunnel) Service(ctx context.Context, role, action string, stdout, stderr
 	unit := t.Unit(role)
 	if !t.Has(role) {
 		return fmt.Errorf("missing or insecure %s configuration for %s", role, t.Name)
+	}
+	if action == "toggle" {
+		var state strings.Builder
+		_ = command(ctx, &state, io.Discard, "systemctl", "show", "--property=ActiveState", "--value", unit)
+		switch strings.TrimSpace(state.String()) {
+		case "active", "activating", "reloading":
+			return t.Service(ctx, role, "stop", stdout, stderr)
+		}
+		if err := t.Register(ctx, role, stderr); err != nil {
+			return err
+		}
+		return command(ctx, stdout, stderr, "systemctl", "--no-block", "start", unit)
 	}
 	if action == "restart" {
 		if err := t.Register(ctx, role, stderr); err != nil {

@@ -4,10 +4,12 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
 
 	"github.com/LordDeveloper/tunix/internal/tunnel"
 	"golang.org/x/sys/unix"
@@ -15,7 +17,7 @@ import (
 
 const DefaultRoot = "/etc/tunix"
 
-type Store struct{ Root string }
+type Store struct{ Root, UnitDir string }
 
 type Tunnel struct {
 	Name         string
@@ -23,6 +25,7 @@ type Tunnel struct {
 	Config       string
 	ClientConfig string
 	Certificates string
+	UnitDir      string
 }
 
 var namePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$`)
@@ -32,7 +35,11 @@ func (s Store) paths(name string) (Tunnel, error) {
 		return Tunnel{}, errors.New("tunnel name must contain 1–63 ASCII letters, digits, underscores or hyphens and start with a letter or digit")
 	}
 	dir := filepath.Join(s.Root, "tunnels", name)
-	return Tunnel{Name: name, Directory: dir, Config: filepath.Join(dir, "server.yaml"), ClientConfig: filepath.Join(dir, "client.yaml"), Certificates: filepath.Join(dir, "certificates")}, nil
+	units := s.UnitDir
+	if units == "" {
+		units = "/etc/systemd/system"
+	}
+	return Tunnel{UnitDir: units, Name: name, Directory: dir, Config: filepath.Join(dir, "server.yaml"), ClientConfig: filepath.Join(dir, "client.yaml"), Certificates: filepath.Join(dir, "certificates")}, nil
 }
 
 func checkDirectory(path string) error {
@@ -93,6 +100,10 @@ func (t Tunnel) Has(role string) bool {
 }
 
 func (s Store) Create(name, transport string) (Tunnel, error) {
+	return s.CreateWithOptions(name, transport, "", "")
+}
+
+func (s Store) CreateWithOptions(name, transport, requestedPort, advertisedHost string) (Tunnel, error) {
 	if transport != "tcp" && transport != "tcpmux" {
 		return Tunnel{}, errors.New("transport must be tcp or tcpmux")
 	}
@@ -136,6 +147,17 @@ func (s Store) Create(name, transport string) (Tunnel, error) {
 		}
 	}
 	listen := availablePort(reserved, 8443, 14999)
+	if requestedPort != "" {
+		n, err := strconv.ParseUint(requestedPort, 10, 16)
+		if err != nil || n == 0 {
+			return t, errors.New("tunnel port must be between 1 and 65535")
+		}
+		listen = strconv.FormatUint(n, 10)
+		if reserved[listen] {
+			return t, fmt.Errorf("TCP port %s is already used by a managed tunnel", listen)
+		}
+	}
+	reserved[listen] = true
 	forward := availablePort(reserved, 15400, 65535)
 	if listen == "" || forward == "" {
 		return t, errors.New("no free default TCP ports in managed configurations")
@@ -150,17 +172,25 @@ func (s Store) Create(name, transport string) (Tunnel, error) {
 			return t, err
 		}
 	}
+	advertise := ""
+	if advertisedHost != "" {
+		host := strings.TrimPrefix(strings.TrimSuffix(advertisedHost, "]"), "[")
+		advertise = fmt.Sprintf("advertise: %q\n", net.JoinHostPort(host, listen))
+	}
 	config := fmt.Sprintf(`# Use tunix link NAME HOST:PORT to share a reachable address.
 listen: "0.0.0.0:%s"
-transport: %s
+%stransport: %s
 carrier:
   type: wss
   path: "/tunix"
   certificate: auto
 forwarders:
   - "tcp://%s=15041"
-`, listen, transport, forward)
+`, listen, advertise, transport, forward)
 	if err := os.WriteFile(filepath.Join(stage, "server.yaml"), []byte(config), 0600); err != nil {
+		return t, err
+	}
+	if _, err := tunnel.TCPPorts(filepath.Join(stage, "server.yaml")); err != nil {
 		return t, err
 	}
 	if _, err := tunnel.GenerateTLS(filepath.Join(stage, "certificates")); err != nil {

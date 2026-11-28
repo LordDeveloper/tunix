@@ -33,8 +33,9 @@ func TestMenuAndTLS(t *testing.T) {
 		"journalctl": `printf 'journal for %s\n' "$6"`,
 	})
 	var stdout, stderr bytes.Buffer
-	app := New("test-build", strings.NewReader("2\neast\n2\n1\n1\n1\n2\n6\n7\n1\n3\n9\n2\n5\n"), &stdout, &stderr)
+	app := New("test-build", strings.NewReader("2\neast\n2\n9443\ntunnel.example.com\n1\n1\n1\n2\n5\n6\n1\n3\n9\n2\n5\n"), &stdout, &stderr)
 	app.store.Root = t.TempDir()
+	app.store.UnitDir = t.TempDir()
 	if err := app.Run(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +48,7 @@ func TestMenuAndTLS(t *testing.T) {
 		t.Fatal(stderr.String())
 	}
 	cfg, err := os.ReadFile(filepath.Join(app.store.Root, "tunnels", "east", "server.yaml"))
-	if err != nil || !bytes.Contains(cfg, []byte("transport: tcpmux")) {
+	if err != nil || !bytes.Contains(cfg, []byte("transport: tcpmux")) || !bytes.Contains(cfg, []byte("tunnel.example.com:9443")) {
 		t.Fatalf("wrong template %s: %v", cfg, err)
 	}
 	cert := filepath.Join(app.store.Root, "tunnels", "east", "certificates", "identity.pem")
@@ -82,6 +83,7 @@ func TestTwoNamedTunnels(t *testing.T) {
 	root := t.TempDir()
 	mk := New("dev", strings.NewReader(""), io.Discard, io.Discard)
 	mk.store.Root = root
+	mk.store.UnitDir = t.TempDir()
 	var wg sync.WaitGroup
 	ctx, cancel := context.WithCancel(t.Context())
 	defer func() { cancel(); wg.Wait() }()
@@ -121,6 +123,7 @@ func TestTwoNamedTunnels(t *testing.T) {
 		links := make(linkWriter, 1)
 		app := New("dev", strings.NewReader(""), links, io.Discard)
 		app.store.Root = root
+		app.store.UnitDir = t.TempDir()
 		wg.Go(func() {
 			if err := app.Run(ctx, []string{"run", name}); err != nil {
 				t.Errorf("run %s: %v", name, err)
@@ -131,6 +134,7 @@ func TestTwoNamedTunnels(t *testing.T) {
 			var stdout bytes.Buffer
 			join := New("dev", strings.NewReader(""), &stdout, io.Discard)
 			join.store.Root = root
+			join.store.UnitDir = t.TempDir()
 			if err := join.Run(ctx, []string{"join", link}); err != nil || stdout.String() != "Tunnel client joined\n" {
 				t.Fatalf("join: %v %q", err, stdout.String())
 			}
@@ -188,8 +192,9 @@ func listen(t *testing.T) net.Listener {
 func TestMenuRandomNameAndJoin(t *testing.T) {
 	commands(t, map[string]string{"systemctl": `[ "$1" != is-active ]`})
 	var stdout, stderr bytes.Buffer
-	create := New("test-build", strings.NewReader("2\n\n1\n5\n"), &stdout, &stderr)
+	create := New("test-build", strings.NewReader("2\n\n1\n\n\n5\n"), &stdout, &stderr)
 	create.store.Root = t.TempDir()
+	create.store.UnitDir = t.TempDir()
 	if err := create.Run(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
@@ -211,6 +216,7 @@ func TestMenuRandomNameAndJoin(t *testing.T) {
 	stdout.Reset()
 	client := New("test-build", strings.NewReader("3\n"+link+"\n5\n"), &stdout, &stderr)
 	client.store.Root = t.TempDir()
+	client.store.UnitDir = t.TempDir()
 	if err := client.Run(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
@@ -220,5 +226,32 @@ func TestMenuRandomNameAndJoin(t *testing.T) {
 	managed, err := client.store.Open(names[0])
 	if err != nil || !managed.Has("client") {
 		t.Fatalf("client was not saved: %v", err)
+	}
+}
+
+func TestMenuToggleAndDeleteConfirmation(t *testing.T) {
+	commands(t, map[string]string{"systemctl": `if [ "$1" = show ]; then printf '%s\n' active; fi; printf '%s\n' "$*" >&2`})
+	var out, stderr bytes.Buffer
+	input := strings.NewReader("1\n1\n3\n8\n\n8\ny\n5\n")
+	app := New("dev", input, &out, &stderr)
+	app.store.Root = t.TempDir()
+	app.store.UnitDir = t.TempDir()
+	if err := app.Run(t.Context(), []string{"create", "east"}); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(app.store.Root, "tunnels", "east")
+	if err := app.Run(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(out.String(), "[y/N]") != 2 || !strings.Contains(out.String(), "Tunnel east (server) deleted.") {
+		t.Fatal("delete confirmation flow failed")
+	}
+	if !strings.Contains(stderr.String(), "--no-pager stop tunix-east.service") || !strings.Contains(stderr.String(), "disable --now tunix-east.service") {
+		t.Fatal(stderr.String())
+	}
+	for _, p := range []string{dir, filepath.Join(app.store.UnitDir, "tunix-east.service")} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("%s should have been removed: %v", p, err)
+		}
 	}
 }

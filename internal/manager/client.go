@@ -88,12 +88,17 @@ func (t Tunnel) ReadClient() ([]byte, error) {
 	return data, err
 }
 
-func atomicFile(path string, data []byte) error {
+func atomicFile(path string, data []byte) error { return atomicFileMode(path, data, 0600) }
+func atomicFileMode(path string, data []byte, mode os.FileMode) error {
 	f, err := os.CreateTemp(filepath.Dir(path), ".new-")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(f.Name())
+	if err := f.Chmod(mode); err != nil {
+		f.Close()
+		return err
+	}
 	_, err = f.Write(data)
 	closeErr := f.Close()
 	if err != nil {

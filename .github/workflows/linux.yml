@@ -43,6 +43,10 @@ jobs:
           sudo "$bin" start actions-smoke
           wait "$joining"
           grep -Fx 'Tunnel client joined' join.out
+          for file in /etc/systemd/system/tunix-actions-smoke.service /etc/systemd/system/tunix-client.actions-smoke.service; do
+            sudo test -f "$file"
+            sudo test ! -L "$file"
+          done
           sudo test -f /etc/tunix/tunnels/actions-smoke/client.yaml
           sudo test ! -e /etc/tunix/tunnels/actions-smoke/state
           sudo test ! -e /etc/tunix/tunnels/actions-smoke/runtime

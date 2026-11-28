@@ -14,7 +14,7 @@ import (
 )
 
 func TestManagedLayout(t *testing.T) {
-	store := Store{Root: t.TempDir()}
+	store := Store{Root: t.TempDir(), UnitDir: t.TempDir()}
 	for _, invalid := range []string{"../escape", "bad/name", "-bad", ""} {
 		if _, err := store.Create(invalid, "tcp"); err == nil {
 			t.Errorf("accepted name %q", invalid)
@@ -65,9 +65,12 @@ func TestManagedLayout(t *testing.T) {
 }
 
 func TestPersistentServiceCommand(t *testing.T) {
-	store := Store{Root: t.TempDir()}
+	store := Store{Root: t.TempDir(), UnitDir: t.TempDir()}
 	service, err := store.Create("alpha", "tcp")
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(service.Directory, service.Unit("server")), filepath.Join(service.UnitDir, service.Unit("server"))); err != nil {
 		t.Fatal(err)
 	}
 	bin := t.TempDir()
@@ -88,11 +91,14 @@ func TestPersistentServiceCommand(t *testing.T) {
 			t.Errorf("missing %q in %s", want, output.String())
 		}
 	}
-	unit, err := os.ReadFile(filepath.Join(service.Directory, service.Unit("server")))
+	unit, err := os.ReadFile(filepath.Join(service.UnitDir, service.Unit("server")))
 	if err != nil || !strings.Contains(string(unit), "StandardOutput=null") || !strings.Contains(string(unit), " run alpha") {
 		t.Fatalf("unit %s: %v", unit, err)
 	}
 
+	if stat, err := os.Lstat(filepath.Join(service.UnitDir, service.Unit("server"))); err != nil || !stat.Mode().IsRegular() {
+		t.Fatalf("expected regular unit in systemd directory: %v", err)
+	}
 	link, err := service.JoinLink("")
 	if err != nil || link == "" || !strings.HasPrefix(link, "tunix://") {
 		t.Fatalf("invalid generated link: %v", err)

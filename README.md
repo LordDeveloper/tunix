@@ -41,7 +41,7 @@ Run the update with an account that can write to the executable's directory. It 
 
 ### Manage named tunnels
 
-Run `sudo tunix` to open the terminal menu. It displays the installed version and offers **Manage Tunnels**, **Create Tunnel**, **Join tunnel**, and **Update**. Use the arrow keys and Enter to navigate. **Create Tunnel** prompts for the name and transport. Press Enter at the name prompt to accept the random suggestion, or type a custom name. **Join tunnel** prompts for a join link and uses the same workflow as the join command. **Edit tunnels** opens the selected configuration in `nano` and returns to the same menu when you exit with Ctrl+X. **View logs** shows the last 100 journal entries for the selected service. A numbered menu is available for plain terminals.
+Run `sudo tunix` to open the terminal menu. It displays the installed version and offers **Manage Tunnels**, **Create Tunnel**, **Join tunnel**, and **Update**. Use the arrow keys and Enter to navigate. **Create Tunnel** prompts for the name, transport, listen port and the address reachable by the client. Press Enter at the name prompt to accept the random suggestion, or type a custom name. **Join tunnel** prompts for a join link and uses the same workflow as the join command. **Edit tunnels** opens the selected configuration in `nano` and returns to the same menu when you exit with Ctrl+X. **View logs** shows the last 100 journal entries for the selected service. **Stop/Start** changes the service state. **Delete** removes the selected role and its service after confirmation. A numbered menu is available for plain terminals.
 
 The same operations are available from the command line:
 
@@ -58,7 +58,7 @@ sudo tunix stop office
 
 Set the forwarding destinations before starting a remote deployment. Use `tunix link office HOST:PORT` to specify the reachable carrier address when generating the join link, or set `advertise` for a persistent override. New tunnels are given TCP ports distinct from those in valid managed configuration files. Choose different carrier and forwarding bind addresses or ports for concurrent tunnels, including services managed outside tunix. Copy the output of `tunix link office` privately to the matching client. On the client host, run `sudo tunix join '<link>'` using the current release. The command reads the name from the link, writes private `client.yaml` under `/etc/tunix/tunnels/NAME/`, registers the client unit and starts it. It prints `Tunnel client joined` after the server activates the session. When a session for that tunnel is already active, the second join exits with `EOF`. Legacy unnamed links still run a foreground client.
 
-Named tunnels use persistent systemd units on systemd 240 or newer. `create` registers the server unit, which can be started after editing the template. `join` registers and starts the client unit. View diagnostics with `sudo tunix logs office`. To enable a unit at boot explicitly, run `sudo systemctl enable tunix-office.service` on the server or `sudo systemctl enable tunix-client.office.service` on the client. For a foreground process, use `sudo tunix run office`, which emits the link directly to stdout. An existing standalone config can still be run with `tunix run -c ./server.yaml`.
+Named tunnels use persistent units in `/etc/systemd/system` on systemd 240 or newer. `create` registers the server unit, which can be started after editing the template. `join` registers and starts the client unit. View diagnostics with `sudo tunix logs office`. To enable a unit at boot explicitly, run `sudo systemctl enable tunix-office.service` on the server or `sudo systemctl enable tunix-client.office.service` on the client. For a foreground process, use `sudo tunix run office`, which emits the link directly to stdout. An existing standalone config can still be run with `tunix run -c ./server.yaml`.
 
 **Restart** sends an authenticated control request to the connected peer. The managed server and client each exit once and systemd restarts both processes. Use the server or client management menu, or run `sudo tunix restart NAME`. If both roles live on one host, specify `server` or `client` as the final argument. If the peer is unreachable, Restart restarts the local service. The client keeps trying with bounded exponential backoff during outages and while waiting for its first connection. A healthy session still rejects another client's initial join. After each connection, both logs include `rtt_us`, the round-trip time in microseconds measured over the control connection. Upgrade both peers before using coordinated restart.
 
@@ -68,7 +68,6 @@ Named tunnels use persistent systemd units on systemd 240 or newer. `create` reg
     └── office/
         ├── server.yaml            # Server host
         ├── client.yaml            # Client host
-        ├── tunix-*.service        # Registered unit
         └── certificates/
             └── identity.pem       # Pinned server certificate and key
 ```

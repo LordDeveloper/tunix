@@ -132,6 +132,9 @@ func (d *carrierDialer) open(ctx context.Context) (net.Conn, error) {
 		if res != nil {
 			return nil, fmt.Errorf("WebSocket upgrade returned HTTP %d", res.StatusCode)
 		}
+		if errors.Is(err, http.ErrSchemeMismatch) {
+			return nil, fmt.Errorf("WSS endpoint %s answered with plain HTTP; check the server address, port, and carrier in the join link", j.Endpoint)
+		}
 		return nil, fmt.Errorf("WebSocket dial: %w", err)
 	}
 	return websocketConn(ws, trace), nil
