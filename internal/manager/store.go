@@ -157,11 +157,10 @@ func (s Store) CreateWithOptions(name, transport, requestedPort, advertisedHost 
 			return t, fmt.Errorf("TCP port %s is already used by a managed tunnel", listen)
 		}
 	}
-	reserved[listen] = true
-	forward := availablePort(reserved, 15400, 65535)
-	if listen == "" || forward == "" {
-		return t, errors.New("no free default TCP ports in managed configurations")
+	if listen == "" {
+		return t, errors.New("no free default TCP carrier port in managed configurations")
 	}
+
 	stage, err := os.MkdirTemp(root, ".new-")
 	if err != nil {
 		return t, err
@@ -188,9 +187,8 @@ carrier:
   type: wss
   path: "/tunix"
   certificate: auto
-forwarders:
-  - "tcp://%s=15041"
-`, net.JoinHostPort(bindHost, listen), advertise, transport, forward)
+forwarders: []
+`, net.JoinHostPort(bindHost, listen), advertise, transport)
 	if err := os.WriteFile(filepath.Join(stage, "server.yaml"), []byte(config), 0600); err != nil {
 		return t, err
 	}

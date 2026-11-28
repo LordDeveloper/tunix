@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -12,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/LordDeveloper/tunix/internal/manager"
+	"github.com/LordDeveloper/tunix/internal/tunnel"
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 )
@@ -162,7 +165,7 @@ func (s screen) manageTunnel(ctx context.Context, name string) error {
 		role = roles[choice]
 	}
 	config := t.Config
-	options := []string{"Edit tunnels", "View logs", "Stop/Start", "Status"}
+	options := []string{"Edit tunnel", "View logs", "Stop/Start", "Status"}
 	if role == "server" {
 		options = append(options, "Get join link", "TLS Certificates")
 	} else {
@@ -178,11 +181,8 @@ func (s screen) manageTunnel(ctx context.Context, name string) error {
 			return nil
 		}
 		switch options[choice] {
-		case "Edit tunnels":
-			cmd := exec.CommandContext(ctx, "nano", "--", config)
-			cmd.Stdin = s.app.in
-			cmd.Stdout, cmd.Stderr = s.app.out, s.app.errOut
-			if err := cmd.Run(); err != nil {
+		case "Edit tunnel":
+			if err := s.editTunnel(ctx, t, role, config); err != nil {
 				s.result(ctx, err)
 			}
 			continue
@@ -220,6 +220,34 @@ func (s screen) manageTunnel(ctx context.Context, name string) error {
 		s.result(ctx, err)
 	}
 	return nil
+}
+
+func (s screen) editTunnel(ctx context.Context, t manager.Tunnel, role, config string) error {
+	before, err := os.ReadFile(config)
+	if err != nil {
+		return err
+	}
+	cmd := exec.CommandContext(ctx, "nano", "--", config)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = s.app.in, s.app.out, s.app.errOut
+	if err := cmd.Run(); err != nil {
+		return err
+	}
+	after, err := os.ReadFile(config)
+	if err != nil {
+		return err
+	}
+	if bytes.Equal(before, after) {
+		return nil
+	}
+	if role == "server" {
+		err = tunnel.ValidateServerConfig(t.Config, t.Layout())
+	} else {
+		err = tunnel.ValidateClientConfig(t.Name, after)
+	}
+	if err != nil {
+		return fmt.Errorf("invalid configuration: %w", err)
+	}
+	return t.Service(ctx, role, "restart", s.app.out, s.app.errOut)
 }
 
 func (s screen) certificates(ctx context.Context, name string) error {

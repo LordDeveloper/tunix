@@ -34,25 +34,39 @@ func CacheLink(link string) (string, []byte, error) {
 	return j.Name, data, err
 }
 
-func ConnectCached(ctx context.Context, name string, data []byte, ready func() error) error {
+func parseCachedClient(name string, data []byte) (Join, error) {
 	var c cachedClient
 	invalid := errors.New("invalid client configuration")
 	d := yaml.NewDecoder(bytes.NewReader(data))
 	d.KnownFields(true)
 	if d.Decode(&c) != nil || d.Decode(new(any)) != io.EOF || c.Name != name {
-		return invalid
+		return Join{}, invalid
 	}
 	pin, err := hex.DecodeString(c.Pin)
 	if err != nil {
-		return invalid
+		return Join{}, invalid
 	}
 	credential, err := base64.RawURLEncoding.DecodeString(c.Credential)
 	if err != nil {
-		return invalid
+		return Join{}, invalid
 	}
 	j := Join{V: c.Version, Name: c.Name, Endpoint: c.Endpoint, Transport: c.Transport, Carrier: c.Carrier, Path: c.Path, Pin: pin, Key: credential}
-	if _, err := decodeJoin(j.link()); err != nil {
-		return invalid
+	j, err = decodeJoin(j.link())
+	if err != nil {
+		return Join{}, invalid
+	}
+	return j, nil
+}
+
+func ValidateClientConfig(name string, data []byte) error {
+	_, err := parseCachedClient(name, data)
+	return err
+}
+
+func ConnectCached(ctx context.Context, name string, data []byte, ready func() error) error {
+	j, err := parseCachedClient(name, data)
+	if err != nil {
+		return err
 	}
 	return clientLoop(ctx, j, ready)
 }

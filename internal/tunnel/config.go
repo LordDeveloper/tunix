@@ -283,8 +283,8 @@ func (c *Settings) validate() error {
 	if c.MaxUDP < 1 || c.MaxUDP > 8192 {
 		return errors.New("max_udp_associations must be 1–8192")
 	}
-	if len(c.Forwarders) == 0 || len(c.Forwarders) > 256 {
-		return errors.New("forwarders must have 1–256 entries")
+	if len(c.Forwarders) > 256 {
+		return errors.New("forwarders must have at most 256 entries")
 	}
 	c.Rules = nil
 	host, p, _ := net.SplitHostPort(c.Listen)

@@ -267,3 +267,41 @@ func TestMenuToggleAndDeleteConfirmation(t *testing.T) {
 		}
 	}
 }
+
+func TestEditRestartsOnlyAfterValidChange(t *testing.T) {
+	for _, scenario := range []string{"unchanged", "valid", "invalid"} {
+		t.Run(scenario, func(t *testing.T) {
+			edit := "exit 0"
+			if scenario == "valid" {
+				edit = `printf '\n# edited\n' >> "$2"`
+			}
+			if scenario == "invalid" {
+				edit = `printf '\ninvalid_config_field: true\n' >> "$2"`
+			}
+			commands(t, map[string]string{
+				"nano":      edit,
+				"systemctl": `printf '%s\n' "$*" >&2`,
+			})
+			var output, logs bytes.Buffer
+			app := New("test", strings.NewReader(""), &output, &logs)
+			app.store.Root = t.TempDir()
+			app.store.UnitDir = t.TempDir()
+			tunnel, err := app.store.Create("east", "tcp")
+			if err != nil {
+				t.Fatal(err)
+			}
+			config, err := os.ReadFile(tunnel.Config)
+			if err != nil || !bytes.Contains(config, []byte("forwarders: []")) {
+				t.Fatalf("initial config %s: %v", config, err)
+			}
+			err = (screen{app: app}).editTunnel(t.Context(), tunnel, "server", tunnel.Config)
+			if (err != nil) != (scenario == "invalid") {
+				t.Fatalf("edit error: %v", err)
+			}
+			restarted := strings.Contains(logs.String(), "--signal=USR1")
+			if restarted != (scenario == "valid") {
+				t.Fatalf("unexpected restart state: %s", logs.String())
+			}
+		})
+	}
+}

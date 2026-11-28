@@ -39,6 +39,11 @@ func configured(config string, layout Layout) (Settings, error) {
 	return cfg, nil
 }
 
+func ValidateServerConfig(config string, layout Layout) error {
+	_, err := configured(config, layout)
+	return err
+}
+
 func JoinLink(config string, layout Layout, override string) (string, error) {
 	cfg, err := configured(config, layout)
 	if err != nil {
