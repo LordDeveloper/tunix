@@ -50,7 +50,7 @@ sudo tunix create office tcpmux
 sudo tunix create backup tcp
 sudo tunix list
 sudoedit /etc/tunix/tunnels/office/server.yaml
-sudo tunix start office
+sudo tunix restart office
 sudo tunix status office
 sudo tunix link office
 sudo tunix stop office
