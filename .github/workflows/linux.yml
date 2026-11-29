@@ -183,3 +183,27 @@ jobs:
           gh release create "$tag" dist/tunix-linux-amd64 dist/tunix-linux-arm64 dist/SHA256SUMS \
             --target "$GITHUB_SHA" --title "$tag" \
             --notes "Linux binaries built from commit $GITHUB_SHA." --latest
+
+  preview:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/v3-preview'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version: '1.25.x'
+      - name: Publish isolated preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIEW_TAG: v3.0.0-beta.1
+        run: |
+          if gh release view "$PREVIEW_TAG" >/dev/null 2>&1; then
+            exit 0
+          fi
+          sh .github/scripts/build-linux.sh "$PREVIEW_TAG"
+          gh release create "$PREVIEW_TAG" dist/tunix-linux-amd64 dist/tunix-linux-arm64 dist/SHA256SUMS \
+            --prerelease --latest=false --target "$GITHUB_SHA" --title "Tunix $PREVIEW_TAG" \
+            --notes-file .github/v3-preview-notes.md
