@@ -139,7 +139,7 @@ func clientSessionReady(parent context.Context, j Join, stats *diagnostics, rest
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	dialer := newCarrierDialer(j)
-	c, ack, err := dialer.connect(ctx, 10*time.Second, Packet{Kind: "control", Manage: true, ForwarderReports: true, TransparentUDP: true, IPv4: true})
+	c, ack, err := dialer.connect(ctx, 10*time.Second, Packet{Kind: "control", Manage: true, ForwarderReports: true, TransparentUDP: true, IPv4: true, IPv4Lanes: ipv4LaneCount})
 	if err != nil {
 		return false, err
 	}
@@ -184,13 +184,24 @@ func clientSessionReady(parent context.Context, j Join, stats *diagnostics, rest
 	}
 	defer func() { cancel(); data.SetDeadline(time.Now()); c.SetDeadline(time.Now()); st.workers.Wait() }()
 	if ack.IPv4Subnet != "" {
-		wire, _, err := dialer.connect(ctx, l.Handshake, Packet{Kind: "ipv4", Session: st.id})
-		if err != nil {
-			return false, err
+		if ack.IPv4Lanes < 0 || ack.IPv4Lanes > ipv4LaneCount {
+			return false, errors.New("invalid number of IPv4 carriers")
 		}
-		wire.SetDeadline(time.Time{})
-		if err := startIPv4(ctx, cancel, wire, ack.IPv4Subnet, true, l.Write, st.workers.Go); err != nil {
-			wire.Close()
+		lanes := make([]net.Conn, 0, max(1, ack.IPv4Lanes))
+		defer func() {
+			for _, lane := range lanes {
+				lane.Close()
+			}
+		}()
+		for i := range cap(lanes) {
+			wire, _, err := dialer.connect(ctx, l.Handshake, Packet{Kind: "ipv4", Session: st.id, IPv4Lane: i})
+			if err != nil {
+				return false, err
+			}
+			wire.SetDeadline(time.Time{})
+			lanes = append(lanes, wire)
+		}
+		if err := startIPv4(ctx, cancel, lanes, ack.IPv4Subnet, true, l.Write, st.workers.Go); err != nil {
 			return false, err
 		}
 	}

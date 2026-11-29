@@ -34,7 +34,7 @@ type serverSession struct {
 	forwarderChanged chan struct{}
 	mu               sync.Mutex
 	data             net.Conn
-	ipv4             net.Conn
+	ipv4             []net.Conn
 	mux              *yamux.Session
 	pending          map[string]*pending
 	udp              *udpServer
@@ -332,7 +332,7 @@ func (s *server) handle(c net.Conn) {
 				}
 			}
 		}
-		s.control(c, p.Manage, p.ForwarderReports)
+		s.control(c, p.Manage, p.ForwarderReports, p.IPv4Lanes)
 	case "data", "ipv4":
 		s.mu.Lock()
 		session := s.session
@@ -343,9 +343,9 @@ func (s *server) handle(c net.Conn) {
 		if p.Kind == "ipv4" {
 			session.mu.Lock()
 			defer session.mu.Unlock()
-			if s.cfg.IPv4Subnet != "" && session.ctx.Err() == nil && session.ipv4 == nil && sendPacket(c, Packet{Kind: "ok"}) == nil {
+			if s.cfg.IPv4Subnet != "" && session.ctx.Err() == nil && p.IPv4Lane >= 0 && p.IPv4Lane < len(session.ipv4) && session.ipv4[p.IPv4Lane] == nil && sendPacket(c, Packet{Kind: "ok"}) == nil {
 				c.SetDeadline(time.Time{})
-				session.ipv4 = c
+				session.ipv4[p.IPv4Lane] = c
 				owned = false
 			}
 			return
@@ -372,9 +372,12 @@ func (s *server) handle(c net.Conn) {
 	}
 }
 
-func (s *server) control(c net.Conn, manage, reports bool) {
+func (s *server) control(c net.Conn, manage, reports bool, requestedLanes int) {
 	ctx, cancel := context.WithCancel(s.ctx)
 	session := &serverSession{ctx: ctx, cancel: cancel, id: randomID(), slots: make(chan struct{}, s.cfg.MaxFlows), control: make(chan Packet, min(s.cfg.MaxFlows, 128)), pending: make(map[string]*pending)}
+	if s.cfg.IPv4Subnet != "" {
+		session.ipv4 = make([]net.Conn, max(1, min(requestedLanes, ipv4LaneCount)))
+	}
 	if reports {
 		session.forwarderChanged = make(chan struct{}, 1)
 		session.forwarderChanged <- struct{}{}
@@ -400,8 +403,10 @@ func (s *server) control(c net.Conn, manage, reports bool) {
 		cancel()
 		ipv4Worker.Wait()
 		session.mu.Lock()
-		if session.ipv4 != nil {
-			session.ipv4.Close()
+		for _, lane := range session.ipv4 {
+			if lane != nil {
+				lane.Close()
+			}
 		}
 		if session.data != nil {
 			session.data.Close()
@@ -415,7 +420,7 @@ func (s *server) control(c net.Conn, manage, reports bool) {
 		s.mu.Unlock()
 		slog.Info("client session disconnected", "transport", s.cfg.Transport, "carrier", s.cfg.Carrier.Type)
 	}()
-	if sendPacket(c, Packet{Kind: "ok", IPv4Subnet: s.cfg.IPv4Subnet, Session: session.id, Limits: s.cfg.limits(), Manage: manage, ForwarderReports: reports}) != nil {
+	if sendPacket(c, Packet{Kind: "ok", IPv4Subnet: s.cfg.IPv4Subnet, IPv4Lanes: len(session.ipv4), Session: session.id, Limits: s.cfg.limits(), Manage: manage, ForwarderReports: reports}) != nil {
 		return
 	}
 	for _, r := range s.cfg.Rules {
@@ -432,11 +437,13 @@ func (s *server) control(c net.Conn, manage, reports bool) {
 	}
 	session.mu.Lock()
 	data := session.data
-	ipv4 := session.ipv4
+	ipv4 := append([]net.Conn(nil), session.ipv4...)
 	session.mu.Unlock()
 	if s.cfg.IPv4Subnet != "" {
-		if ipv4 == nil {
-			return
+		for _, lane := range ipv4 {
+			if lane == nil {
+				return
+			}
 		}
 		if err := startIPv4(ctx, cancel, ipv4, s.cfg.IPv4Subnet, false, s.cfg.Write, ipv4Worker.Go); err != nil {
 			slog.Error("IPv4 setup failed", "error", err)

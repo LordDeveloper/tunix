@@ -154,7 +154,7 @@ ipv4_subnet: 10.77.0.0/30
 
 Use a subnet unused on both hosts. In this example the server uses `10.77.0.1` and the client uses `10.77.0.2`. Upgrade both peers before enabling the setting. Existing join links still work. Each peer can ping the other and connect to services bound to its private address. Host firewall rules still apply.
 
-Linux peers need `ip`, `nft`, NFQUEUE, CAP_NET_ADMIN and CAP_NET_RAW. Tunix adds a /32 address to the existing loopback device and a host route to the peer for the duration of the session. Traffic uses a dedicated authenticated TLS connection to the existing carrier endpoint. Omit the setting for regular port forwarding alone.
+Linux peers need `ip`, `nft`, NFQUEUE, CAP_NET_ADMIN and CAP_NET_RAW. Tunix adds a /32 address to the existing loopback device and a host route to the peer for the duration of the session. Upgraded peers use five authenticated TLS connections to the existing carrier endpoint. One carries ICMP and four share data flows with bounded queues. A peer that supports only one connection can still connect. Omit the setting for regular port forwarding alone.
 
 ### Forwarder syntax
 
