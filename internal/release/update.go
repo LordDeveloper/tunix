@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -19,6 +20,7 @@ import (
 )
 
 const releaseAPI = "https://api.github.com/repos/LordDeveloper/tunix/releases/latest"
+const releasePage = "https://github.com/LordDeveloper/tunix/releases/latest"
 const releaseDownloads = "https://github.com/LordDeveloper/tunix/releases/download"
 const maxBinary = 64 << 20
 
@@ -45,7 +47,7 @@ func Update(ctx context.Context, stdout io.Writer, version string) error {
 			return nil
 		},
 	}
-	tag, changed, err := installLatest(ctx, client, releaseAPI, releaseDownloads, runtime.GOARCH, version, path)
+	tag, changed, err := installLatest(ctx, client, releaseAPI, releasePage, releaseDownloads, runtime.GOARCH, version, path)
 	if err != nil {
 		return err
 	}
@@ -68,25 +70,85 @@ func download(ctx context.Context, client *http.Client, url string) (io.ReadClos
 	}
 	if res.StatusCode != http.StatusOK {
 		res.Body.Close()
-		return nil, fmt.Errorf("release server returned HTTP %d", res.StatusCode)
+		return nil, fmt.Errorf("%s returned HTTP %d", res.Request.URL.Hostname(), res.StatusCode)
 	}
 	return res.Body, nil
 }
 
-func installLatest(ctx context.Context, client *http.Client, api, base, arch, current, path string) (string, bool, error) {
+func discoverRelease(ctx context.Context, client *http.Client, api, page string) (string, error) {
+	apiCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	tag, apiErr := apiReleaseTag(apiCtx, client, api)
+	cancel()
+	if apiErr == nil {
+		return tag, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	tag, webErr := webReleaseTag(ctx, client, page)
+	if webErr == nil {
+		return tag, nil
+	}
+	return "", fmt.Errorf("check latest release: API: %v, release page: %w", apiErr, webErr)
+}
+
+func apiReleaseTag(ctx context.Context, client *http.Client, api string) (string, error) {
 	metadata, err := download(ctx, client, api)
 	if err != nil {
-		return "", false, fmt.Errorf("check latest release: %w", err)
+		return "", err
 	}
+	defer metadata.Close()
 	var release struct {
 		Tag string `json:"tag_name"`
 	}
-	err = json.NewDecoder(io.LimitReader(metadata, 256<<10)).Decode(&release)
-	metadata.Close()
-	if err != nil || !releaseTag.MatchString(release.Tag) {
-		return "", false, errors.New("invalid latest release metadata")
+	if err := json.NewDecoder(io.LimitReader(metadata, 256<<10)).Decode(&release); err != nil || !releaseTag.MatchString(release.Tag) {
+		return "", errors.New("invalid latest release metadata")
 	}
-	tag := release.Tag
+	return release.Tag, nil
+}
+
+func webReleaseTag(ctx context.Context, client *http.Client, page string) (string, error) {
+	// GitHub's public latest-release route redirects to /releases/tag/<version>.
+	// Read the Location without following it or downloading the HTML.
+	web := *client
+	web.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, page, nil)
+	if err != nil {
+		return "", err
+	}
+	res, err := web.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer res.Body.Close()
+	switch res.StatusCode {
+	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+	default:
+		return "", fmt.Errorf("%s returned HTTP %d", req.URL.Hostname(), res.StatusCode)
+	}
+	location, err := res.Location()
+	if err != nil {
+		return "", err
+	}
+	if !sameReleaseOrigin(req.URL, location) {
+		return "", errors.New("unexpected latest release redirect origin")
+	}
+	tag, ok := strings.CutPrefix(location.Path, strings.TrimSuffix(req.URL.Path, "/latest")+"/tag/")
+	if !ok || !releaseTag.MatchString(tag) {
+		return "", errors.New("invalid tag in latest release redirect")
+	}
+	return tag, nil
+}
+
+func sameReleaseOrigin(source, destination *url.URL) bool {
+	return source.Scheme == destination.Scheme && source.Host == destination.Host && destination.User == nil
+}
+
+func installLatest(ctx context.Context, client *http.Client, api, page, base, arch, current, path string) (string, bool, error) {
+	tag, err := discoverRelease(ctx, client, api, page)
+	if err != nil {
+		return "", false, err
+	}
 	if tag == current {
 		return tag, false, nil
 	}

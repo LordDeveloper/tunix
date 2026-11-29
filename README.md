@@ -39,6 +39,14 @@ When upgrading from the older commit-named releases, rerun the installer once. T
 
 Run the update with an account that can write to the executable's directory. It checks GitHub's latest release, verifies the binary's SHA-256 checksum, and replaces the file atomically. Restart any running server or client afterward. A replacement binary needs any file capabilities, such as `CAP_NET_BIND_SERVICE`, reapplied if your setup uses them.
 
+If the GitHub API returns HTTP 403, the updater also checks GitHub’s public latest-release URL. If release assets themselves are unreachable, download the binary for your architecture and `SHA256SUMS` from the same release on a machine that can reach GitHub. Copy both files and this repository’s `install.sh` to the server, then run:
+
+```sh
+sudo sh ./install.sh /path/to/release-files
+```
+
+The installer checks the SHA-256 digest before replacing the binary. Restart running tunnel processes to load the update.
+
 ### Manage named tunnels
 
 Run `sudo tunix` to open the terminal menu. It displays the installed version and offers **Manage Tunnels**, **Create Tunnel**, **Join tunnel**, **Service**, and **Update**. Use the arrow keys and Enter to navigate. **Create Tunnel** prompts for the name, transport, listen port and the address reachable by the client. Press Enter at the name prompt to accept the random suggestion, or type a custom name. The address prompt suggests the IP of the server’s outgoing interface. For servers behind NAT, enter the public IP address or DNS name that the client can reach. **Join tunnel** prompts for a join link and uses the same workflow as the join command. **Edit tunnel** opens the selected configuration in `nano` and automatically requests a service restart after you save a valid change and exit with Ctrl+X. **View logs** shows the last 25 buffered lines from the tunnel process and follows new output. Press q to return to the menu. If the process is stopped, the viewer shows the most recent invocation when available. **Stop/Start** changes the service state. **Delete** removes the selected role and its service after confirmation. A numbered menu is available for plain terminals.
