@@ -55,9 +55,11 @@ func startIPv4(ctx context.Context, cancel context.CancelFunc, lanes []net.Conn,
 		iface.Close()
 		return err
 	}
-	queues := make([]chan []byte, len(lanes))
+	redundant := len(lanes) == ipv4LaneCount
+	var received ipv4Dedup
+	queues := make([]chan ipv4Frame, len(lanes))
 	for i := range queues {
-		queues[i] = make(chan []byte, 64)
+		queues[i] = make(chan ipv4Frame, 64)
 	}
 	slog.Info("private IPv4 ready", "local_ipv4", local.String(), "gateway", peer.String(), "carriers", len(lanes))
 	launch(func() {
@@ -67,11 +69,16 @@ func startIPv4(ctx context.Context, cancel context.CancelFunc, lanes []net.Conn,
 		var workers sync.WaitGroup
 		for i, wire := range lanes {
 			packets := queues[i]
-			workers.Go(func() { relayIPv4(ctx, cancel, wire, packets, timeout, iface, local, peer) })
+			var dedup *ipv4Dedup
+			if redundant && i < 2 {
+				dedup = &received
+			}
+			workers.Go(func() { relayIPv4(ctx, cancel, wire, packets, timeout, iface, local, peer, dedup) })
 		}
 		workers.Go(func() {
 			defer cancel()
 			var buffer [65535]byte
+			var sequence uint64
 			for ctx.Err() == nil {
 				n, err := iface.Read(buffer[:])
 				if err != nil {
@@ -81,9 +88,21 @@ func startIPv4(ctx context.Context, cancel context.CancelFunc, lanes []net.Conn,
 				if !validIPv4(packet, local, peer) {
 					continue
 				}
-				queue := queues[ipv4Lane(packet, len(lanes))]
-				if len(queue) < cap(queue) {
-					queue <- append([]byte(nil), packet...)
+				primary := queues[ipv4Lane(packet, len(lanes))]
+				if redundant && latencyPacket(packet) {
+					if len(queues[0]) == cap(queues[0]) && len(queues[1]) == cap(queues[1]) {
+						continue
+					}
+					sequence++
+					frame := ipv4Frame{packet: append([]byte(nil), packet...), sequence: sequence}
+					for _, queue := range queues[:2] {
+						select {
+						case queue <- frame:
+						default:
+						}
+					}
+				} else if len(primary) < cap(primary) {
+					primary <- ipv4Frame{packet: append([]byte(nil), packet...)}
 				}
 			}
 		})
@@ -92,7 +111,7 @@ func startIPv4(ctx context.Context, cancel context.CancelFunc, lanes []net.Conn,
 	return nil
 }
 
-func relayIPv4(ctx context.Context, cancel context.CancelFunc, wire net.Conn, packets <-chan []byte, timeout time.Duration, iface *tunnelDevice, local, peer netip.Addr) {
+func relayIPv4(ctx context.Context, cancel context.CancelFunc, wire net.Conn, packets <-chan ipv4Frame, timeout time.Duration, iface *tunnelDevice, local, peer netip.Addr, dedup *ipv4Dedup) {
 
 	defer wire.Close()
 	defer cancel()
@@ -102,23 +121,34 @@ func relayIPv4(ctx context.Context, cancel context.CancelFunc, wire net.Conn, pa
 	go func() {
 		defer close(writer)
 		defer wire.Close()
-		frame := make([]byte, 65537)
+		headerSize := 2
+		if dedup != nil {
+			headerSize += 8
+		}
+		frame := make([]byte, 65535+headerSize)
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case p := <-packets:
-				binary.BigEndian.PutUint16(frame, uint16(len(p)))
-				copy(frame[2:], p)
+				binary.BigEndian.PutUint16(frame, uint16(len(p.packet)))
+				if dedup != nil {
+					binary.BigEndian.PutUint64(frame[2:10], p.sequence)
+				}
+				copy(frame[headerSize:], p.packet)
 				wire.SetWriteDeadline(time.Now().Add(timeout))
-				if writeAll(wire, frame[:2+len(p)]) != nil {
+				if writeAll(wire, frame[:headerSize+len(p.packet)]) != nil {
 					return
 				}
 			}
 		}
 	}()
 	defer func() { wire.Close(); <-writer }()
-	var header [2]byte
+	headerSize := 2
+	if dedup != nil {
+		headerSize += 8
+	}
+	header := make([]byte, headerSize)
 	packet := make([]byte, 65535)
 	for {
 		if _, err := io.ReadFull(wire, header[:]); err != nil {
@@ -131,6 +161,9 @@ func relayIPv4(ctx context.Context, cancel context.CancelFunc, wire net.Conn, pa
 		if !validIPv4(b, peer, local) {
 			return
 		}
+		if dedup != nil && !dedup.accept(binary.BigEndian.Uint64(header[2:])) {
+			continue
+		}
 		if _, err := iface.Write(b); err != nil {
 			return
 		}
@@ -142,7 +175,7 @@ func validIPv4(b []byte, src, dst netip.Addr) bool {
 		int(binary.BigEndian.Uint16(b[2:])) == len(b) && [4]byte(b[12:16]) == src.As4() && [4]byte(b[16:20]) == dst.As4()
 }
 
-const ipv4LaneCount = 5
+const ipv4LaneCount = 6
 
 // Reserve one carrier for ICMP. Keep transport flows on a stable carrier.
 func ipv4Lane(packet []byte, count int) int {
@@ -162,7 +195,11 @@ func ipv4Lane(packet []byte, count int) int {
 	key ^= key >> 16
 	key *= 0x7feb352d
 	key ^= key >> 15
-	return 1 + int(key%uint32(count-1))
+	first := 1
+	if count == ipv4LaneCount {
+		first = 2
+	}
+	return first + int(key%uint32(count-first))
 }
 
 type tunnelDevice struct {

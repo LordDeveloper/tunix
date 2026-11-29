@@ -19,7 +19,7 @@ func TestIPv4LaneSelection(t *testing.T) {
 		binary.BigEndian.PutUint16(packet[20:], 1234)
 		binary.BigEndian.PutUint16(packet[22:], port)
 		lane := ipv4Lane(packet, ipv4LaneCount)
-		if lane == 0 {
+		if lane < 2 {
 			t.Fatal("TCP used the ICMP carrier")
 		}
 		seen[lane] = true
@@ -29,7 +29,22 @@ func TestIPv4LaneSelection(t *testing.T) {
 			t.Fatal("inconsistent flow assignment")
 		}
 	}
-	if len(seen) != ipv4LaneCount-1 {
+	if len(seen) != ipv4LaneCount-2 {
 		t.Fatal("flows did not use all data carriers")
+	}
+}
+
+func TestIPv4DedupReordering(t *testing.T) {
+	var d ipv4Dedup
+	for _, number := range []uint64{3, 1, 2, 4097, 4098} {
+		if !d.accept(number) || d.accept(number) {
+			t.Fatalf("sequence %d must be accepted exactly once", number)
+		}
+	}
+	if d.accept(1) {
+		t.Fatal("expired duplicate accepted")
+	}
+	if !d.accept(0) || !d.accept(0) {
+		t.Fatal("ordinary packets must not be deduplicated")
 	}
 }

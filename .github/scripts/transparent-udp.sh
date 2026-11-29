@@ -42,8 +42,8 @@ ip netns exec ta "$bin" run -c "$dir/server.yaml" > join.link 2>server.log &
 for i in {1..80}; do test -s join.link && break; sleep .1; done
 ip netns exec tb "$bin" join "$(head -1 join.link)" >client.out 2>client.log &
 for i in {1..80}; do grep -q 'tunnel connected' client.log && break; sleep .1; done
-grep -F "carriers=5" server.log
-grep -F "carriers=5" client.log
+grep -F "carriers=6" server.log
+grep -F "carriers=6" client.log
 if ! ip netns exec ta ping -c 2 -W 2 10.77.0.2 || ! ip netns exec tb ping -c 2 -W 2 10.77.0.1; then cat server.log client.log; exit 1; fi
 ip netns exec tb python3 - <<'PYTEST' &
 import socket
