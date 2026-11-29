@@ -26,6 +26,7 @@ cat > server.yaml <<'YAML'
 listen: 198.51.100.1:8443
 advertise: 198.51.100.1:8443
 transport: tcpmux
+ipv4_subnet: 10.77.0.0/30
 carrier:
   type: tls
 forwarders:
@@ -36,6 +37,38 @@ ip netns exec ta "$bin" run -c "$dir/server.yaml" > join.link 2>server.log &
 for i in {1..80}; do test -s join.link && break; sleep .1; done
 ip netns exec tb "$bin" join "$(head -1 join.link)" >client.out 2>client.log &
 for i in {1..80}; do grep -q 'tunnel connected' client.log && break; sleep .1; done
+if ! ip netns exec ta ping -c 2 -W 2 10.77.0.2 || ! ip netns exec tb ping -c 2 -W 2 10.77.0.1; then cat server.log client.log; exit 1; fi
+ip netns exec tb python3 - <<'PYTEST' &
+import socket
+address = ("10.77.0.2", 9876)
+with socket.socket() as tcp, socket.socket(type=socket.SOCK_DGRAM) as udp:
+ tcp.bind(address)
+ tcp.listen()
+ tcp.settimeout(5)
+ udp.bind(address)
+ udp.settimeout(5)
+ open("private.ready", "w").close()
+ with tcp.accept()[0] as conn:
+  conn.settimeout(5)
+  conn.sendall(conn.recv(64))
+ data, peer = udp.recvfrom(64)
+ udp.sendto(data, peer)
+PYTEST
+private_backend=$!
+for i in {1..40}; do test -f private.ready && break; sleep .1; done
+ip netns exec ta python3 - <<'PYTEST'
+import socket
+address = ("10.77.0.2", 9876)
+with socket.create_connection(address, 5) as tcp:
+ tcp.sendall(b"x")
+ assert tcp.recv(1) == b"x"
+with socket.socket(type=socket.SOCK_DGRAM) as udp:
+ udp.settimeout(5)
+ udp.connect(address)
+ udp.send(b"y")
+ assert udp.recv(1) == b"y"
+PYTEST
+wait "$private_backend"
 cat > echo.py <<'PY'
 import socket,selectors
 sel=selectors.DefaultSelector()

@@ -78,7 +78,17 @@ func (a *App) menu(ctx context.Context) error {
 						}
 					}
 					if err == nil {
-						err = a.create(ctx, name, options[transport], port, host)
+						var octets [2]byte
+						rand.Read(octets[:])
+						suggested := fmt.Sprintf("10.%d.%d.%d/30", octets[0], octets[1], (octets[0]^octets[1])&252)
+						subnet, promptErr := s.prompt(ctx, "Private IPv4 subnet (blank = disabled, auto = "+suggested+")")
+						err = promptErr
+						if err == nil {
+							if subnet == "auto" {
+								subnet = suggested
+							}
+							err = a.create(ctx, name, options[transport], port, host, subnet)
+						}
 					}
 				}
 			}

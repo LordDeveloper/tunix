@@ -103,7 +103,7 @@ func (s Store) Create(name, transport string) (Tunnel, error) {
 	return s.CreateWithOptions(name, transport, "", "")
 }
 
-func (s Store) CreateWithOptions(name, transport, requestedPort, advertisedHost string) (Tunnel, error) {
+func (s Store) CreateWithOptions(name, transport, requestedPort, advertisedHost string, ipv4Subnet ...string) (Tunnel, error) {
 	if transport != "tcp" && transport != "tcpmux" {
 		return Tunnel{}, errors.New("transport must be tcp or tcpmux")
 	}
@@ -188,6 +188,9 @@ carrier:
   certificate: auto
 forwarders: []
 `, net.JoinHostPort(bindHost, listen), advertise, transport)
+	if len(ipv4Subnet) > 0 && ipv4Subnet[0] != "" {
+		config += fmt.Sprintf("ipv4_subnet: %q\n", ipv4Subnet[0])
+	}
 	if err := os.WriteFile(filepath.Join(stage, "server.yaml"), []byte(config), 0600); err != nil {
 		return t, err
 	}

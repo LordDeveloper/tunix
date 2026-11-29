@@ -24,6 +24,8 @@ const chunk = 32768
 const maxDatagram = 65507
 
 type Packet struct {
+	IPv4             bool   `json:"ipv4,omitempty"`
+	IPv4Subnet       string `json:"ipv4_subnet,omitempty"`
 	TransparentUDP   bool   `json:"transparent_udp,omitempty"`
 	FailureStage     string `json:"failure_stage,omitempty"`
 	ForwarderReports bool   `json:"forwarder_reports,omitempty"`

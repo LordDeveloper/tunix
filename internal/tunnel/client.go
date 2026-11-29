@@ -139,7 +139,7 @@ func clientSessionReady(parent context.Context, j Join, stats *diagnostics, rest
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	dialer := newCarrierDialer(j)
-	c, ack, err := dialer.connect(ctx, 10*time.Second, Packet{Kind: "control", Manage: true, ForwarderReports: true, TransparentUDP: true})
+	c, ack, err := dialer.connect(ctx, 10*time.Second, Packet{Kind: "control", Manage: true, ForwarderReports: true, TransparentUDP: true, IPv4: true})
 	if err != nil {
 		return false, err
 	}
@@ -183,6 +183,17 @@ func clientSessionReady(parent context.Context, j Join, stats *diagnostics, rest
 		defer mux.Close()
 	}
 	defer func() { cancel(); data.SetDeadline(time.Now()); c.SetDeadline(time.Now()); st.workers.Wait() }()
+	if ack.IPv4Subnet != "" {
+		wire, _, err := dialer.connect(ctx, l.Handshake, Packet{Kind: "ipv4", Session: st.id})
+		if err != nil {
+			return false, err
+		}
+		wire.SetDeadline(time.Time{})
+		if err := startIPv4(ctx, cancel, wire, ack.IPv4Subnet, true, l.Write, st.workers.Go); err != nil {
+			wire.Close()
+			return false, err
+		}
+	}
 	if err = st.notify(Packet{Kind: "ready"}); err != nil {
 		return false, err
 	}

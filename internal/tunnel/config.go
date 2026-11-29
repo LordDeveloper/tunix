@@ -17,11 +17,12 @@ import (
 )
 
 type Settings struct {
-	Name      string `yaml:"-"`
-	Listen    string `yaml:"listen"`
-	Advertise string `yaml:"advertise"`
-	Transport string `yaml:"transport"`
-	Carrier   struct {
+	IPv4Subnet string `yaml:"ipv4_subnet"`
+	Name       string `yaml:"-"`
+	Listen     string `yaml:"listen"`
+	Advertise  string `yaml:"advertise"`
+	Transport  string `yaml:"transport"`
+	Carrier    struct {
 		Type        string `yaml:"type"`
 		Path        string `yaml:"path"`
 		Certificate string `yaml:"certificate"`
@@ -229,6 +230,11 @@ func (r Rule) udpID() uint16 {
 }
 
 func (c *Settings) validate() error {
+	if c.IPv4Subnet != "" {
+		if _, _, err := privatePair(c.IPv4Subnet); err != nil {
+			return err
+		}
+	}
 	if err := endpoint(c.Listen, true); err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}

@@ -34,6 +34,7 @@ type serverSession struct {
 	forwarderChanged chan struct{}
 	mu               sync.Mutex
 	data             net.Conn
+	ipv4             net.Conn
 	mux              *yamux.Session
 	pending          map[string]*pending
 	udp              *udpServer
@@ -319,6 +320,10 @@ func (s *server) handle(c net.Conn) {
 	switch p.Kind {
 	case "control":
 		release()
+		if s.cfg.IPv4Subnet != "" && !p.IPv4 {
+			sendPacket(c, Packet{Kind: "upgrade_required"})
+			return
+		}
 		if !p.TransparentUDP {
 			for _, r := range s.cfg.Rules {
 				if r.Transparent {
@@ -328,11 +333,21 @@ func (s *server) handle(c net.Conn) {
 			}
 		}
 		s.control(c, p.Manage, p.ForwarderReports)
-	case "data":
+	case "data", "ipv4":
 		s.mu.Lock()
 		session := s.session
 		s.mu.Unlock()
 		if session == nil || p.Session != session.id || session.ctx.Err() != nil {
+			return
+		}
+		if p.Kind == "ipv4" {
+			session.mu.Lock()
+			defer session.mu.Unlock()
+			if s.cfg.IPv4Subnet != "" && session.ctx.Err() == nil && session.ipv4 == nil && sendPacket(c, Packet{Kind: "ok"}) == nil {
+				c.SetDeadline(time.Time{})
+				session.ipv4 = c
+				owned = false
+			}
 			return
 		}
 		if p.ID == "" {
@@ -380,9 +395,14 @@ func (s *server) control(c net.Conn, manage, reports bool) {
 	s.mu.Unlock()
 	stopControl := context.AfterFunc(ctx, func() { c.Close() })
 	defer stopControl()
+	var ipv4Worker sync.WaitGroup
 	defer func() {
 		cancel()
+		ipv4Worker.Wait()
 		session.mu.Lock()
+		if session.ipv4 != nil {
+			session.ipv4.Close()
+		}
 		if session.data != nil {
 			session.data.Close()
 		}
@@ -395,7 +415,7 @@ func (s *server) control(c net.Conn, manage, reports bool) {
 		s.mu.Unlock()
 		slog.Info("client session disconnected", "transport", s.cfg.Transport, "carrier", s.cfg.Carrier.Type)
 	}()
-	if sendPacket(c, Packet{Kind: "ok", Session: session.id, Limits: s.cfg.limits(), Manage: manage, ForwarderReports: reports}) != nil {
+	if sendPacket(c, Packet{Kind: "ok", IPv4Subnet: s.cfg.IPv4Subnet, Session: session.id, Limits: s.cfg.limits(), Manage: manage, ForwarderReports: reports}) != nil {
 		return
 	}
 	for _, r := range s.cfg.Rules {
@@ -412,7 +432,17 @@ func (s *server) control(c net.Conn, manage, reports bool) {
 	}
 	session.mu.Lock()
 	data := session.data
+	ipv4 := session.ipv4
 	session.mu.Unlock()
+	if s.cfg.IPv4Subnet != "" {
+		if ipv4 == nil {
+			return
+		}
+		if err := startIPv4(ctx, cancel, ipv4, s.cfg.IPv4Subnet, false, s.cfg.Write, ipv4Worker.Go); err != nil {
+			slog.Error("IPv4 setup failed", "error", err)
+			return
+		}
+	}
 	if data == nil {
 		return
 	}

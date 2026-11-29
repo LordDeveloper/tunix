@@ -144,6 +144,18 @@ forwarders:
 
 `listen` binds the carrier only. Each forwarder chooses its own listen address. The carrier can use any free TCP port. Forwarded TCP and UDP payloads may be from any application protocol. The carrier options describe the link between tunix peers. Binding ports below 1024 may require privileges such as Linux `CAP_NET_BIND_SERVICE`.
 
+### Private IPv4 between peers
+
+During interactive creation enter a private /30 or type `auto` to use the suggested subnet. To enable this on an existing tunnel, open **Edit tunnel** on the server and add a top-level setting:
+
+```yaml
+ipv4_subnet: 10.77.0.0/30
+```
+
+Use a subnet unused on both hosts. In this example the server uses `10.77.0.1` and the client uses `10.77.0.2`. Upgrade both peers before enabling the setting. Existing join links still work. Each peer can ping the other and connect to services bound to its private address. Host firewall rules still apply.
+
+Linux peers need `ip`, `nft`, NFQUEUE, CAP_NET_ADMIN and CAP_NET_RAW. Tunix adds a /32 address to the existing loopback device and a host route to the peer for the duration of the session. Traffic uses a dedicated authenticated TLS connection to the existing carrier endpoint. Omit the setting for regular port forwarding alone.
+
 ### Forwarder syntax
 
 A mapping has the form `[tcp://|udp://]LOCAL[=REMOTE][?pp=0|1]`. The protocol defaults to TCP. Use a port alone or an explicit `IP:PORT` for either side, with brackets for IPv6. Local and remote addresses independently default to `0.0.0.0`. When the remote destination is omitted, it uses the same port as the local listener.

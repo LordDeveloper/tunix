@@ -33,7 +33,7 @@ func TestMenuAndTLS(t *testing.T) {
 		"journalctl": `printf 'journal for %s\n' "$*"`,
 	})
 	var stdout, stderr bytes.Buffer
-	app := New("test-build", strings.NewReader("2\neast\n2\n9443\ntunnel.example.com\n1\n1\n1\n2\n5\n6\n1\n3\n9\n2\n6\n"), &stdout, &stderr)
+	app := New("test-build", strings.NewReader("2\neast\n2\n9443\ntunnel.example.com\n\n1\n1\n1\n2\n5\n6\n1\n3\n9\n2\n6\n"), &stdout, &stderr)
 	app.store.Root = t.TempDir()
 	app.store.UnitDir = t.TempDir()
 	if err := app.Run(t.Context(), nil); err != nil {
@@ -200,7 +200,7 @@ func TestMenuRandomNameAndJoin(t *testing.T) {
 		t.Skip("no usable network address")
 	}
 	var stdout, stderr bytes.Buffer
-	create := New("test-build", strings.NewReader("2\n\n1\n\n\n6\n"), &stdout, &stderr)
+	create := New("test-build", strings.NewReader("2\n\n1\n\n\n\n6\n"), &stdout, &stderr)
 	create.store.Root = t.TempDir()
 	create.store.UnitDir = t.TempDir()
 	if err := create.Run(t.Context(), nil); err != nil {
