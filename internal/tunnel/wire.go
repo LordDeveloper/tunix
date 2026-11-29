@@ -38,12 +38,13 @@ type Packet struct {
 	Limits           Limits `json:"limits,omitzero"`
 }
 type Limits struct {
+	HalfCloseIdle                                    time.Duration `json:",omitempty"`
 	Handshake, Pair, Dial, Write, Keepalive, UDPIdle time.Duration
 	MaxFlows, MaxUDP                                 int
 }
 
 func (c Settings) limits() Limits {
-	return Limits{c.Handshake, c.Pair, c.Dial, c.Write, c.Keepalive, c.UDPIdle, c.MaxFlows, c.MaxUDP}
+	return Limits{c.HalfCloseIdle, c.Handshake, c.Pair, c.Dial, c.Write, c.Keepalive, c.UDPIdle, c.MaxFlows, c.MaxUDP}
 }
 func (l Limits) valid() bool {
 	for _, v := range []time.Duration{l.Handshake, l.Pair, l.Dial, l.Write, l.Keepalive, l.UDPIdle} {
@@ -51,7 +52,7 @@ func (l Limits) valid() bool {
 			return false
 		}
 	}
-	return l.MaxFlows >= 1 && l.MaxFlows <= 8192 && l.MaxUDP >= 1 && l.MaxUDP <= 8192
+	return l.HalfCloseIdle >= 0 && l.HalfCloseIdle <= 24*time.Hour && l.MaxFlows >= 1 && l.MaxFlows <= 8192 && l.MaxUDP >= 1 && l.MaxUDP <= 8192
 }
 
 func sendPacket(w io.Writer, p Packet) error {
@@ -193,12 +194,20 @@ func timedWrite(c net.Conn, b []byte, timeout time.Duration, d *diagnostics, r R
 
 var buffers = sync.Pool{New: func() any { b := make([]byte, chunk+2); return &b }}
 
-func relay(ctx context.Context, local *net.TCPConn, wire net.Conn, timeout time.Duration, d *diagnostics, r Rule, transport, outbound, inbound string) {
+func relay(ctx context.Context, local *net.TCPConn, wire net.Conn, timeout, halfCloseIdle time.Duration, d *diagnostics, r Rule, transport, outbound, inbound string) {
 	stop := context.AfterFunc(ctx, func() { local.Close(); wire.SetReadDeadline(time.Now()); wire.Close() })
 	defer stop()
 	defer local.Close()
 	defer wire.Close()
 	var outboundBytes, inboundBytes int64
+	var monitoring atomic.Bool
+	var lastProgress atomic.Int64
+	start := time.Now()
+	progress := func() {
+		if monitoring.Load() {
+			lastProgress.Store(int64(time.Since(start)))
+		}
+	}
 	role := "server"
 	if outbound == "client_to_server" {
 		role = "client"
@@ -211,6 +220,7 @@ func relay(ctx context.Context, local *net.TCPConn, wire net.Conn, timeout time.
 		for {
 			n, err := local.Read(b[2:])
 			if n > 0 {
+				progress()
 				outboundBytes += int64(n)
 				binary.BigEndian.PutUint16(b, uint16(n))
 				if e := timedWrite(wire, b[:n+2], timeout, d, r, transport, outbound); e != nil {
@@ -258,6 +268,7 @@ func relay(ctx context.Context, local *net.TCPConn, wire net.Conn, timeout time.
 				receive <- err
 				return
 			}
+			progress()
 			inboundBytes += int64(n)
 			if err := timedWrite(local, b[:n], timeout, d, r, transport, inbound); err != nil {
 				receive <- err
@@ -273,19 +284,42 @@ func relay(ctx context.Context, local *net.TCPConn, wire net.Conn, timeout time.
 		wire.SetReadDeadline(time.Now())
 		wire.Close()
 	}
+	awaitOther := func(firstErr error, other <-chan error) error {
+		if firstErr != nil {
+			abort()
+			return <-other
+		}
+		if halfCloseIdle == 0 {
+			return <-other
+		}
+		lastProgress.Store(int64(time.Since(start)))
+		monitoring.Store(true)
+		timer := time.NewTimer(halfCloseIdle)
+		defer timer.Stop()
+		for {
+			select {
+			case err := <-other:
+				return err
+			case <-timer.C:
+				remaining := halfCloseIdle - (time.Since(start) - time.Duration(lastProgress.Load()))
+				if remaining > 0 {
+					timer.Reset(remaining)
+					continue
+				}
+				abort()
+				<-other
+				first, stage = errors.New("remaining direction idle after TCP half-close"), "half_close_idle"
+				return nil
+			}
+		}
+	}
 	select {
 	case outgoing = <-done:
 		first, stage = outgoing, "relay_outbound"
-		if outgoing != nil {
-			abort()
-		}
-		incoming = <-receive
+		incoming = awaitOther(outgoing, receive)
 	case incoming = <-receive:
 		first, stage = incoming, "relay_inbound"
-		if incoming != nil {
-			abort()
-		}
-		outgoing = <-done
+		outgoing = awaitOther(incoming, done)
 	}
 	if first == nil {
 		if outgoing != nil {

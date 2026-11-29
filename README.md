@@ -177,6 +177,7 @@ For TCP rules, `pp` means PROXY protocol. `pp=1` places one PROXY v2 header befo
 | `write_timeout` | `15s` | Budget for a carrier or backend write. |
 | `keepalive` | `10s` | Control heartbeat interval. A control read times out after three intervals. |
 | `udp_idle` | `180s` | Idle expiry for a UDP association. |
+| `tcp_half_close_idle` | `5m` | Release a half-closed TCP flow after its remaining direction is idle. Set to 0 to wait indefinitely. |
 | `max_flows` | `4096` | Concurrent pending and active TCP flows per session. Range is 1–8192. |
 | `max_udp_associations` | `1024` | UDP associations per side per session. Range is 1–8192. |
 

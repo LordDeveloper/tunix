@@ -660,7 +660,7 @@ func (s *server) forwardTCP(session *serverSession, r Rule, local net.Conn) {
 			return
 		}
 	}
-	relay(session.ctx, local.(*net.TCPConn), wire, s.cfg.Write, &s.stats, r, s.cfg.Transport, "server_to_client", "server_to_public")
+	relay(session.ctx, local.(*net.TCPConn), wire, s.cfg.Write, s.cfg.HalfCloseIdle, &s.stats, r, s.cfg.Transport, "server_to_client", "server_to_public")
 }
 
 func proxyFrame(c net.Conn) []byte {

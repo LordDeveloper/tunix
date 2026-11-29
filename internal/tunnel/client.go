@@ -330,5 +330,5 @@ func (s *clientState) flow(p Packet, wire net.Conn) {
 		return
 	}
 	wire.SetDeadline(time.Time{})
-	relay(s.ctx, local.(*net.TCPConn), wire, s.limits.Write, s.stats, p.Rule, s.join.Transport, "client_to_server", "client_to_backend")
+	relay(s.ctx, local.(*net.TCPConn), wire, s.limits.Write, s.limits.HalfCloseIdle, s.stats, p.Rule, s.join.Transport, "client_to_server", "client_to_backend")
 }

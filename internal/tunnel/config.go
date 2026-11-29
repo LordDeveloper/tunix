@@ -28,17 +28,18 @@ type Settings struct {
 		CertFile    string `yaml:"cert_file"`
 		KeyFile     string `yaml:"key_file"`
 	} `yaml:"carrier"`
-	Forwarders []string      `yaml:"forwarders"`
-	Handshake  time.Duration `yaml:"handshake_timeout"`
-	Pair       time.Duration `yaml:"pair_timeout"`
-	Dial       time.Duration `yaml:"dial_timeout"`
-	Write      time.Duration `yaml:"write_timeout"`
-	Keepalive  time.Duration `yaml:"keepalive"`
-	UDPIdle    time.Duration `yaml:"udp_idle"`
-	MaxFlows   int           `yaml:"max_flows"`
-	MaxUDP     int           `yaml:"max_udp_associations"`
-	CertDir    string        `yaml:"-"`
-	Rules      []Rule        `yaml:"-"`
+	Forwarders    []string      `yaml:"forwarders"`
+	Handshake     time.Duration `yaml:"handshake_timeout"`
+	Pair          time.Duration `yaml:"pair_timeout"`
+	Dial          time.Duration `yaml:"dial_timeout"`
+	Write         time.Duration `yaml:"write_timeout"`
+	Keepalive     time.Duration `yaml:"keepalive"`
+	UDPIdle       time.Duration `yaml:"udp_idle"`
+	HalfCloseIdle time.Duration `yaml:"tcp_half_close_idle"`
+	MaxFlows      int           `yaml:"max_flows"`
+	MaxUDP        int           `yaml:"max_udp_associations"`
+	CertDir       string        `yaml:"-"`
+	Rules         []Rule        `yaml:"-"`
 }
 
 type Rule struct {
@@ -61,7 +62,7 @@ func loadConfig(path string) (Settings, error) {
 }
 
 func parseConfig(r io.Reader) (Settings, error) {
-	c := Settings{Handshake: 10 * time.Second, Pair: 10 * time.Second, Dial: 5 * time.Second, Write: 15 * time.Second, Keepalive: 10 * time.Second, UDPIdle: 180 * time.Second, MaxFlows: 4096, MaxUDP: 1024}
+	c := Settings{Handshake: 10 * time.Second, Pair: 10 * time.Second, Dial: 5 * time.Second, Write: 15 * time.Second, Keepalive: 10 * time.Second, UDPIdle: 180 * time.Second, HalfCloseIdle: 5 * time.Minute, MaxFlows: 4096, MaxUDP: 1024}
 	c.Carrier.Certificate = "auto"
 	d := yaml.NewDecoder(r)
 	d.KnownFields(true)
@@ -272,6 +273,9 @@ func (c *Settings) validate() error {
 		if v.value < time.Millisecond || v.value > 24*time.Hour {
 			return fmt.Errorf("%s must be between 1ms and 24h", v.name)
 		}
+	}
+	if c.HalfCloseIdle < 0 || c.HalfCloseIdle > 24*time.Hour {
+		return errors.New("tcp_half_close_idle must be between 0 and 24h")
 	}
 	if c.MaxFlows < 1 || c.MaxFlows > 8192 {
 		return errors.New("max_flows must be 1–8192")

@@ -775,3 +775,38 @@ func TestLegacyConfigDataCarrierStaysConnectedWhileIdle(t *testing.T) {
 		})
 	}
 }
+
+func TestHalfClosedFlowReleasesCapacity(t *testing.T) {
+	for _, mode := range []string{"tcp", "tcpmux"} {
+		t.Run(mode, func(t *testing.T) {
+			release := make(chan struct{})
+			backend := tcpBackend(t, func(c *net.TCPConn) { io.Copy(c, c); <-release })
+			port := freePort(t)
+			cfg := fixture(t, mode, "tls", "tcp://"+port+"="+backend)
+			cfg.MaxFlows = 1
+			cfg.HalfCloseIdle = 100 * time.Millisecond
+			srv := startFixture(t, cfg)
+			startClient(t, srv)
+			defer close(release)
+			addr := "127.0.0.1:" + port
+			for i := 0; i < 2; i++ {
+				c, err := net.DialTimeout("tcp", addr, time.Second)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer c.Close()
+				c.SetDeadline(time.Now().Add(2 * time.Second))
+				if _, err = c.Write([]byte("x")); err != nil {
+					t.Fatal(err)
+				}
+				var b [1]byte
+				if _, err = io.ReadFull(c, b[:]); err != nil || b[0] != 'x' {
+					t.Fatalf("flow %d: %q %v", i, b, err)
+				}
+				if err = c.(*net.TCPConn).CloseWrite(); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
