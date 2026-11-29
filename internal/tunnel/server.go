@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/subtle"
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -43,7 +42,6 @@ type server struct {
 	restart   *restartState
 	cfg       Settings
 	join      Join
-	tls       *tls.Config
 	carrier   net.Listener
 	bound     []forwarder
 	listening map[Rule]bool
@@ -71,17 +69,17 @@ func (f forwarder) close() {
 }
 
 func bindServer(c Settings) (*server, error) {
-	j, cfg, err := identity(c)
+	j, _, err := identity(c)
 	if err != nil {
 		return nil, err
 	}
-	s := &server{listening: make(map[Rule]bool), cfg: c, join: j, tls: cfg, handshake: make(chan struct{}, min(8192, c.MaxFlows+32))}
+	s := &server{listening: make(map[Rule]bool), cfg: c, join: j, handshake: make(chan struct{}, min(8192, c.MaxFlows+32))}
 	host, _, _ := net.SplitHostPort(c.Listen)
 	raw, err := net.Listen(listenNetwork("tcp", host), c.Listen)
 	if err != nil {
 		return nil, fmt.Errorf("bind carrier %s: %w", c.Listen, err)
 	}
-	s.carrier = &carrierListener{Listener: raw, slots: make(chan struct{}, c.MaxFlows+128), transport: c.Transport, carrier: c.Carrier.Type}
+	s.carrier = &carrierListener{Listener: raw, slots: make(chan struct{}, c.MaxFlows+128), transport: c.Transport, carrier: defaultCarrier}
 	for _, r := range c.Rules {
 		f, err := bindForwarder(r)
 		if err != nil {
@@ -269,7 +267,7 @@ func (s *server) serveCarrier() {
 			raw.Close()
 			continue
 		}
-		s.launch(func() { s.handle(tls.Server(raw, s.tls)) })
+		s.launch(func() { s.handle(raw) })
 	}
 }
 
@@ -307,14 +305,20 @@ func (s *server) handle(c net.Conn) {
 	stop := context.AfterFunc(s.ctx, func() { c.SetDeadline(time.Now()) })
 	defer stop()
 	c.SetDeadline(time.Now().Add(s.cfg.Handshake))
+	nonce := randomBytes(32)
+	if sendPacket(c, Packet{Kind: "challenge", Key: nonce}) != nil {
+		return
+	}
 	p, err := receivePacket(c)
 	if err != nil {
 		return
 	}
-	if p.V != 1 || subtle.ConstantTimeCompare(p.Key, s.join.Key) != 1 {
+	proof := p.Key
+	p.Key = nil
+	if p.V != 1 || subtle.ConstantTimeCompare(proof, joinProof(s.join.Key, nonce, p)) != 1 {
 		s.stats.authRejected.Add(1)
 		sendPacket(c, Packet{Kind: "denied"})
-		slog.Debug("carrier authentication rejected", "transport", s.cfg.Transport, "carrier", s.cfg.Carrier.Type)
+		slog.Debug("carrier authentication rejected", "transport", s.cfg.Transport, "carrier", defaultCarrier)
 		return
 	}
 	switch p.Kind {
@@ -418,7 +422,7 @@ func (s *server) control(c net.Conn, manage, reports bool, requestedLanes int) {
 		s.mu.Lock()
 		s.session = nil
 		s.mu.Unlock()
-		slog.Info("client session disconnected", "transport", s.cfg.Transport, "carrier", s.cfg.Carrier.Type)
+		slog.Info("client session disconnected", "transport", s.cfg.Transport, "carrier", defaultCarrier)
 	}()
 	if sendPacket(c, Packet{Kind: "ok", IPv4Subnet: s.cfg.IPv4Subnet, IPv4Lanes: len(session.ipv4), Session: session.id, Limits: s.cfg.limits(), Manage: manage, ForwarderReports: reports}) != nil {
 		return
@@ -468,7 +472,7 @@ func (s *server) control(c net.Conn, manage, reports bool, requestedLanes int) {
 	session.udp = newUDPServer(s, session, wire)
 	s.launch(session.udp.run)
 	session.online.Store(true)
-	slog.Info("client session established", "transport", s.cfg.Transport, "carrier", s.cfg.Carrier.Type)
+	slog.Info("client session established", "transport", s.cfg.Transport, "carrier", defaultCarrier)
 	if sendPacket(c, Packet{Kind: "ready"}) != nil {
 		return
 	}

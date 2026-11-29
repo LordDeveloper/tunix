@@ -9,13 +9,12 @@ import (
 )
 
 func TestLinkOnlyContainsOverrides(t *testing.T) {
-	j := Join{V: 2, Name: "office", Endpoint: defaultEndpoint, Transport: defaultTransport, Carrier: defaultCarrier, Key: make([]byte, 32), Pin: make([]byte, 32)}
+	j := Join{V: 3, Name: "office", Endpoint: defaultEndpoint, Transport: defaultTransport, Carrier: defaultCarrier, Key: make([]byte, 32)}
 	for _, override := range []bool{false, true} {
 		if override {
 			j.Endpoint = "example.test:9443"
 			j.Transport = "tcpmux"
-			j.Carrier = "tls"
-			j.Path = ""
+			j.Carrier = defaultCarrier
 		}
 		link := j.link()
 		data, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(link, "tunix://"))
@@ -43,7 +42,7 @@ func TestLinkOnlyContainsOverrides(t *testing.T) {
 		}
 		decoded, err = decodeJoin(strings.TrimPrefix(link, "tunix://"))
 		if err != nil || !reflect.DeepEqual(j, decoded) {
-			t.Fatalf("raw v2 compatibility: %v", err)
+			t.Fatalf("raw v3 compatibility: %v", err)
 		}
 	}
 }

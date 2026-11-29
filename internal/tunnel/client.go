@@ -24,7 +24,13 @@ func (d *carrierDialer) connect(ctx context.Context, timeout time.Duration, p Pa
 	stop := context.AfterFunc(ctx, func() { c.SetDeadline(time.Now()) })
 	defer stop()
 	c.SetDeadline(time.Now().Add(timeout))
-	p.V, p.Key = 1, d.join.Key
+	challenge, err := receivePacket(c)
+	if err != nil || challenge.Kind != "challenge" || len(challenge.Key) != 32 {
+		c.Close()
+		return nil, Packet{}, errors.New("invalid carrier challenge")
+	}
+	p.V = 1
+	p.Key = joinProof(d.join.Key, challenge.Key, p)
 	if err = sendPacket(c, p); err != nil {
 		c.Close()
 		return nil, Packet{}, err
@@ -51,6 +57,9 @@ func (d *carrierDialer) connect(ctx context.Context, timeout time.Duration, p Pa
 
 func runClient(ctx context.Context, j Join) error { return clientLoop(ctx, j, nil) }
 func clientLoop(ctx context.Context, j Join, ready func() error) error {
+	if j.Transport == "gre" {
+		return runGRE(ctx, j.GRELocal, j.GREPeer, j.IPv4Subnet, true, ready)
+	}
 	ctx, restart := restartContext(ctx)
 	defer restart.cancel()
 	joined := false

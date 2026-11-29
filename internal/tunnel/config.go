@@ -17,6 +17,8 @@ import (
 )
 
 type Settings struct {
+	GRELocal   string `yaml:"gre_local"`
+	GREPeer    string `yaml:"gre_peer"`
 	IPv4Subnet string `yaml:"ipv4_subnet"`
 	Name       string `yaml:"-"`
 	Listen     string `yaml:"listen"`
@@ -235,6 +237,12 @@ func (c *Settings) validate() error {
 			return err
 		}
 	}
+	if c.Transport == "gre" {
+		if !greAddress(c.GRELocal) || !greAddress(c.GREPeer) || c.GRELocal == c.GREPeer || c.IPv4Subnet == "" || len(c.Forwarders) != 0 {
+			return errors.New("GRE requires distinct gre_local and gre_peer IPv4 addresses, ipv4_subnet and no port forwarders")
+		}
+		return nil
+	}
 	if err := endpoint(c.Listen, true); err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}
@@ -255,28 +263,9 @@ func (c *Settings) validate() error {
 	if err := endpoint(c.Advertise, false); err != nil {
 		return fmt.Errorf("advertise: %w", err)
 	}
+
 	if c.Transport != "tcp" && c.Transport != "tcpmux" {
-		return errors.New("transport must be tcp or tcpmux")
-	}
-	switch c.Carrier.Type {
-	case "tls":
-		if c.Carrier.Path != "" {
-			return errors.New("carrier.path is unsupported for direct TLS")
-		}
-	default:
-		return errors.New("carrier.type must be tls")
-	}
-	switch c.Carrier.Certificate {
-	case "auto":
-		if c.Carrier.CertFile != "" || c.Carrier.KeyFile != "" {
-			return errors.New("carrier.certificate auto disallows cert_file and key_file")
-		}
-	case "public":
-		if c.Carrier.CertFile == "" || c.Carrier.KeyFile == "" {
-			return errors.New("carrier.certificate public requires cert_file and key_file")
-		}
-	default:
-		return errors.New("carrier.certificate must be auto or public")
+		return errors.New("transport must be tcp, tcpmux or gre")
 	}
 	times := []struct {
 		name  string

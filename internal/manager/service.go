@@ -157,10 +157,10 @@ func (t Tunnel) Delete(ctx context.Context, role string, stderr io.Writer) error
 		if err := os.Remove(t.Config); err != nil {
 			return err
 		}
-		if err := os.RemoveAll(t.Certificates); err != nil {
+		if err := os.Remove(filepath.Join(t.Directory, "join.key")); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-		return os.Mkdir(t.Certificates, 0700)
+		return nil
 	}
 	return os.RemoveAll(t.Directory)
 }

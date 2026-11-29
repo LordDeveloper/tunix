@@ -52,7 +52,7 @@ func TestManagedLayout(t *testing.T) {
 			}
 			used[p] = true
 		}
-		for _, file := range []string{service.Config, filepath.Join(service.Certificates, "identity.pem")} {
+		for _, file := range []string{service.Config} {
 			fi, err := os.Stat(file)
 			if err != nil || fi.Mode().Perm()&0077 != 0 {
 				t.Fatalf("private file %s: %v %v", file, fi, err)

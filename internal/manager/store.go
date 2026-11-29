@@ -24,7 +24,6 @@ type Tunnel struct {
 	Directory    string
 	Config       string
 	ClientConfig string
-	Certificates string
 	UnitDir      string
 }
 
@@ -39,7 +38,7 @@ func (s Store) paths(name string) (Tunnel, error) {
 	if units == "" {
 		units = "/etc/systemd/system"
 	}
-	return Tunnel{UnitDir: units, Name: name, Directory: dir, Config: filepath.Join(dir, "server.yaml"), ClientConfig: filepath.Join(dir, "client.yaml"), Certificates: filepath.Join(dir, "certificates")}, nil
+	return Tunnel{UnitDir: units, Name: name, Directory: dir, Config: filepath.Join(dir, "server.yaml"), ClientConfig: filepath.Join(dir, "client.yaml")}, nil
 }
 
 func checkDirectory(path string) error {
@@ -78,7 +77,7 @@ func (s Store) Open(name string) (Tunnel, error) {
 	if err != nil {
 		return t, err
 	}
-	for _, dir := range []string{filepath.Dir(t.Directory), t.Directory, t.Certificates} {
+	for _, dir := range []string{filepath.Dir(t.Directory), t.Directory} {
 		if err := checkDirectory(dir); err != nil {
 			return t, fmt.Errorf("open tunnel %s: %w", name, err)
 		}
@@ -104,8 +103,8 @@ func (s Store) Create(name, transport string) (Tunnel, error) {
 }
 
 func (s Store) CreateWithOptions(name, transport, requestedPort, advertisedHost string, ipv4Subnet ...string) (Tunnel, error) {
-	if transport != "tcp" && transport != "tcpmux" {
-		return Tunnel{}, errors.New("transport must be tcp or tcpmux")
+	if transport != "tcp" && transport != "tcpmux" && transport != "gre" {
+		return Tunnel{}, errors.New("transport must be tcp, tcpmux or gre")
 	}
 	t, err := s.paths(name)
 	if err != nil {
@@ -183,21 +182,18 @@ func (s Store) CreateWithOptions(name, transport, requestedPort, advertisedHost 
 	config := fmt.Sprintf(`# Use tunix link NAME HOST:PORT to share a reachable address.
 listen: %q
 %stransport: %s
-carrier:
-  type: tls
-  certificate: auto
 forwarders: []
 `, net.JoinHostPort(bindHost, listen), advertise, transport)
 	if len(ipv4Subnet) > 0 && ipv4Subnet[0] != "" {
 		config += fmt.Sprintf("ipv4_subnet: %q\n", ipv4Subnet[0])
 	}
+	if transport == "gre" && len(ipv4Subnet) == 3 {
+		config += fmt.Sprintf("gre_local: %q\ngre_peer: %q\n", ipv4Subnet[1], ipv4Subnet[2])
+	}
 	if err := os.WriteFile(filepath.Join(stage, "server.yaml"), []byte(config), 0600); err != nil {
 		return t, err
 	}
 	if _, err := tunnel.TCPPorts(filepath.Join(stage, "server.yaml")); err != nil {
-		return t, err
-	}
-	if _, err := tunnel.GenerateTLS(filepath.Join(stage, "certificates")); err != nil {
 		return t, err
 	}
 	if err := os.Rename(stage, t.Directory); err != nil {
@@ -217,7 +213,7 @@ func availablePort(reserved map[string]bool, first, last int) string {
 }
 
 func (t Tunnel) Layout() tunnel.Layout {
-	return tunnel.Layout{Name: t.Name, Certificates: t.Certificates}
+	return tunnel.Layout{Name: t.Name, KeyDirectory: t.Directory}
 }
 
 func (t Tunnel) JoinLink(override string) (string, error) {

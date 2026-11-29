@@ -16,7 +16,7 @@ import (
 )
 
 var buildVersion = "dev"
-var secretLink = regexp.MustCompile(`tunix://[^[:space:]"']+|eyJ2Ijoy[A-Za-z0-9+/=]+`)
+var secretLink = regexp.MustCompile(`tunix://[^[:space:]"']+|eyJ2Ijo[yz][A-Za-z0-9+/=]+`)
 
 func main() {
 	level := slog.LevelInfo

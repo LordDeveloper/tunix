@@ -78,23 +78,21 @@ Named tunnels use persistent units in `/etc/systemd/system` on systemd 240 or ne
     └── office/
         ├── server.yaml            # Server host
         ├── client.yaml            # Client host
-        └── certificates/
-            └── identity.pem       # Pinned server certificate and key
+        └── join.key                 # TCP server credential
 ```
 
-Creating a tunnel prints its join link. Retrieve it later with **Get join link** in the server menu or with `tunix link NAME`. Use **TLS Certificates** to show, generate, or rotate the pinned certificate. If the generated link uses a loopback address, use `tunix link NAME HOST:PORT` to generate one for the remote client. In public-certificate mode, put the PEM files under `certificates/` and reference them relative to `server.yaml`, for example `certificates/fullchain.pem` and `certificates/privkey.pem`.
+Creating a tunnel prints its join link. Retrieve it later with **Get join link** in the server menu or with `tunix link NAME`. If the generated link uses a loopback address, use `tunix link NAME HOST:PORT` to generate one for the remote client.
 
 The join link is `tunix://` followed by standard Base64 of a JSON object. It contains the format version, authentication data, and the name for a managed tunnel.
 
-Upgrade both peers together. Legacy WSS configuration and links use direct TLS after upgrading. Deployments behind an HTTP reverse proxy require a direct TCP endpoint or TCP passthrough.
 
-### Generate a TLS certificate
+### GRE
 
 ```sh
-sudo tunix tls generate office
+sudo tunix create office gre 10.77.0.0/30 LOCAL_IPV4 PEER_IPV4
 ```
 
-This creates the pinned TLS identity if missing, then prints its SHA-256 fingerprint. To replace it, stop the tunnel, run `sudo tunix tls generate office --rotate`, start it again, and deliver the new join link to the client. To use a publicly trusted certificate, provision it in `certificates/` and select `carrier.certificate: public`.
+Run this on the server with the actual outer IPv4 addresses, then join on the peer using the generated link. Linux creates a GRE interface on both sides. Allow IP protocol 47 between the endpoints. GRE carries routed IP traffic and uses the private subnet for the two tunnel addresses. GRE has no encryption or peer authentication. The TCP modes use plaintext with a shared-key challenge for connection admission. Use these transports only on trusted networks. Upgrade both peers and generate new TCP join links when migrating from TLS.
 
 ### Source layout
 
@@ -104,7 +102,7 @@ This creates the pinned TLS identity if missing, then prints its SHA-256 fingerp
 - `internal/tunnel` contains the forwarding protocol and transports.
 - `internal/release` handles checksum-verified updates.
 
-### Dedicated TCP connections over direct TLS
+### Dedicated TCP connections over plain TCP
 
 Replace `tunnel.example.com` with the public hostname or IP. The example uses an automatically generated certificate pinned by the join link.
 
@@ -113,9 +111,6 @@ listen: "0.0.0.0:443"
 advertise: "tunnel.example.com:443"
 transport: tcp
 
-carrier:
-  type: tls
-  certificate: auto
 
 forwarders:
   - "tcp://15400=15041?pp=1"
@@ -124,16 +119,13 @@ forwarders:
   - "tcp://500"
 ```
 
-### Multiplexed TCP streams over direct TLS
+### Multiplexed TCP streams over plain TCP
 
 ```yaml
 listen: "0.0.0.0:4443"
 advertise: "tunnel.example.com:4443"
 transport: tcpmux
 
-carrier:
-  type: tls
-  certificate: auto
 
 forwarders:
   - "tcp://15400=15041?pp=1"
@@ -154,7 +146,7 @@ ipv4_subnet: 10.77.0.0/30
 
 Use a subnet unused on both hosts. In this example the server uses `10.77.0.1` and the client uses `10.77.0.2`. Upgrade both peers before enabling the setting. Existing join links still work. Each peer can ping the other and connect to services bound to its private address. Host firewall rules still apply.
 
-Linux peers need `ip`, `nft`, NFQUEUE, CAP_NET_ADMIN and CAP_NET_RAW. Tunix adds a /32 address to the existing loopback device and a host route to the peer for the duration of the session. Upgraded peers use five authenticated TLS connections to the existing carrier endpoint. One carries ICMP and four share data flows with bounded queues. A peer that supports only one connection can still connect. Omit the setting for regular port forwarding alone.
+Linux peers need `ip`, `nft`, NFQUEUE, CAP_NET_ADMIN and CAP_NET_RAW. Tunix adds a /32 address to the existing loopback device and a host route to the peer for the duration of the session. Upgraded peers use five authenticated TCP connections to the existing carrier endpoint. One carries ICMP and four share data flows with bounded queues. A peer that supports only one connection can still connect. Omit the setting for regular port forwarding alone.
 
 ### Forwarder syntax
 
@@ -178,10 +170,6 @@ For TCP rules, `pp` means PROXY protocol. `pp=1` places one PROXY v2 header befo
 | `listen` | Required | Local carrier host and port. Wildcards are allowed. |
 | `advertise` | Derived from `listen` | Optional client-reachable host and port. Wildcard binds fall back to loopback in generated links. Use an explicit endpoint for NAT, proxies, or remote clients when needed. |
 | `transport` | Required | `tcp` or `tcpmux`. |
-| `carrier.type` | Required | Direct TLS 1.3 (`tls`). |
-| `carrier.certificate` | `auto` | `auto` pins the generated certificate. `public` uses system trust on the client. |
-| `carrier.cert_file` | Required for `public` | PEM leaf certificate and any required intermediate certificates. |
-| `carrier.key_file` | Required for `public` | PEM private key. |
 | `forwarders` | `[]` | List of up to 256 TCP or UDP forwarding strings. |
 | `handshake_timeout` | `10s` | Server carrier authentication and session setup budget. The client starts with a 10-second connection budget before receiving server settings. |
 | `pair_timeout` | `10s` | Time allowed to pair an inbound flow or complete a stream handshake. |
@@ -195,16 +183,9 @@ For TCP rules, `pp` means PROXY protocol. `pp=1` places one PROXY v2 header befo
 
 Durations use Go units such as `250ms`, `15s`, and `1m`. Configuration rejects unknown keys and duplicate listeners. The carrier listener must bind before the join link is emitted. If a forwarding socket cannot bind, tunix logs the failed rule, serves the remaining rules and retries the failed socket with backoff. Once the socket becomes available, that rule starts forwarding without restarting the tunnel.
 
-### Identity and rotation
-
-Auto mode creates `certificates/identity.pem` next to the server configuration and verifies the exact leaf fingerprint and certificate validity period on the client. In public mode, the client verifies the certificate chain and advertised hostname with system trust. Tunix derives a per-tunnel join credential from the TLS private key, tunnel name and advertised endpoint.
-
-- To revoke a link, rotate the server's TLS private key and distribute the new join string after restarting. For a named tunnel using auto certificates, run `tunix tls generate NAME --rotate` while it is stopped. For a standalone auto server, move its old `identity.pem` aside before restarting.
-- To renew a publicly trusted certificate, update the PEM files on the endpoint and restart or reload the component serving them. If you change the private key used by tunix, generate and distribute a new join string.
-
 ### Transport and diagnostics
 
-In `tcp` mode, each forwarded TCP flow gets its own authenticated reverse connection. A new handshake adds setup latency, and loss on one data connection doesn't block the others. In `tcpmux` mode, yamux opens a logical stream for each flow on a shared authenticated connection. This avoids per-flow TLS handshakes. TCP retransmissions on the shared carrier can delay multiple streams. Both modes use a separate control connection. UDP uses a separate data connection in `tcp` and a dedicated stream in `tcpmux`.
+In `tcp` mode, each forwarded TCP flow gets its own authenticated reverse connection. A new handshake adds setup latency, and loss on one data connection doesn't block the others. In `tcpmux` mode, yamux opens a logical stream for each flow on a shared authenticated connection. This avoids per-flow TCP handshakes. TCP retransmissions on the shared carrier can delay multiple streams. Both modes use a separate control connection. UDP uses a separate data connection in `tcp` and a dedicated stream in `tcpmux`.
 
 UDP reply routing uses the forwarder and the original sender address and port. The backend sees traffic from the client machine's local UDP socket. This application-level relay does not preserve the original source tuple for transparent IPsec or L2TP gateway operation. UDP can be delayed by TCP retransmissions, and capacity or expiry can drop datagrams. Payloads up to 65,507 bytes are supported. Tunix does not create TUN devices or route IP traffic. When no client is online, TCP is closed promptly and UDP is counted and discarded.
 
@@ -234,7 +215,7 @@ On a wildcard UDP listener, Linux packet information lets tunix reply from the d
 
 On current server and client versions, the client logs each configured remote forwarder with its listen address, backend target, and whether the server bound the socket. Bind status changes are logged when the server retries a socket. Process logs use structured fields and the menu excludes systemd unit-manager messages.
 
-Startup logs on stderr identify `transport`, `carrier`, `certificate_mode` and each forwarding mapping. Session transitions, retry events and cumulative counters are also logged on stderr. Set `TUNIX_LOG_LEVEL=debug` for per-flow pairing and backend dial latencies, slow writes of at least 50 ms, rejected authentication and Linux physical carrier TCP statistics, when the underlying socket is available. TCP RTT is reported in microseconds, and retransmissions are the kernel counter delta across the carrier's lifetime. The delta does not measure a packet loss percentage. The default log level emits periodic aggregate counters every 30 seconds. Queue and UDP association limits bound work even while a carrier is backpressured.
+Startup logs on stderr identify `transport`, `carrier` and each forwarding mapping. Session transitions, retry events and cumulative counters are also logged on stderr. Set `TUNIX_LOG_LEVEL=debug` for per-flow pairing and backend dial latencies, slow writes of at least 50 ms, rejected authentication and Linux physical carrier TCP statistics, when the underlying socket is available. TCP RTT is reported in microseconds, and retransmissions are the kernel counter delta across the carrier's lifetime. The delta does not measure a packet loss percentage. The default log level emits periodic aggregate counters every 30 seconds. Queue and UDP association limits bound work even while a carrier is backpressured.
 
 ### Loopback load test
 
@@ -242,7 +223,7 @@ Startup logs on stderr identify `transport`, `carrier`, `certificate_mode` and e
 TUNIX_LOAD=1 go test -count=1 -run '^TestLoad$' -v -timeout 120s ./internal/tunnel
 ```
 
-The test compares unencrypted direct TCP forwarding with both tunix transports over pinned TLS. Each of three trials per mode runs four simultaneous bulk upload streams and 16 workers that repeatedly open a TCP connection, send 64 bytes, half-close, and validate the reply. It measures bytes reaching the bulk backends during a three-second window and nearest-rank request latency percentiles. Each trial then sends 1,000 numbered UDP probes at roughly 1,000/s and counts unique replies separately. The baseline UDP probes contact the UDP backend directly. See [LOAD-RESULTS.md](LOAD-RESULTS.md) for the measured results and limitations.
+The test compares unencrypted direct TCP forwarding with both tunix transports over TCP. Each of three trials per mode runs four simultaneous bulk upload streams and 16 workers that repeatedly open a TCP connection, send 64 bytes, half-close, and validate the reply. It measures bytes reaching the bulk backends during a three-second window and nearest-rank request latency percentiles. Each trial then sends 1,000 numbered UDP probes at roughly 1,000/s and counts unique replies separately. The baseline UDP probes contact the UDP backend directly. See [LOAD-RESULTS.md](LOAD-RESULTS.md) for the measured results and limitations.
 
 
 ### Diagnose EOF on forwarded TCP ports
@@ -258,5 +239,5 @@ Capture the incoming forwarded port on the tunix server and the destination
 port on the tunix client while reproducing the problem. On Linux use
 `tcpdump -ni any 'tcp port PORT'` to include loopback. If using containers or
 network namespaces, run the capture in the namespace that owns the relevant
-interface. The encrypted link between tunix processes uses the carrier port
+interface. The TCP connection between tunix processes uses the carrier port
 rather than either forwarding port.

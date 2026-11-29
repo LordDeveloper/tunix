@@ -2,24 +2,15 @@ package tunnel
 
 import (
 	"context"
-	"crypto/tls"
 	"log/slog"
 	"net"
 	"sync"
 )
 
-func dialTLS(ctx context.Context, addr string, config *tls.Config) (net.Conn, error) {
-	d := tls.Dialer{Config: config}
-	return d.DialContext(ctx, "tcp", addr)
-}
-
 // traceTCP captures cumulative counter deltas on the physical carrier.
 func traceTCP(c net.Conn, transport, carrier, direction string) func() {
 	if !slog.Default().Enabled(context.Background(), slog.LevelDebug) {
 		return func() {}
-	}
-	if tc, ok := c.(*tls.Conn); ok {
-		c = tc.NetConn()
 	}
 	tcp, ok := c.(*net.TCPConn)
 	if !ok {

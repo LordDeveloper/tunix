@@ -58,8 +58,22 @@ func (a *App) menu(ctx context.Context) error {
 					name = suggested
 				}
 				var transport int
-				options := []string{"tcp", "tcpmux", "Back"}
+				options := []string{"tcp", "tcpmux", "gre", "Back"}
 				transport, err = s.choose(ctx, "Transport", options)
+				if err == nil && transport == 2 {
+					var values []string
+					for _, label := range []string{"Private IPv4 subnet (/30)", "Local GRE IPv4", "Peer GRE IPv4"} {
+						value, e := s.prompt(ctx, label)
+						if e != nil {
+							err = e
+							break
+						}
+						values = append(values, value)
+					}
+					if err == nil {
+						err = a.create(ctx, name, "gre", "", "", values...)
+					}
+				}
 				if err == nil && transport >= 0 && transport < 2 {
 					var port, host string
 					port, err = s.prompt(ctx, "Tunnel port [automatic]")
@@ -185,7 +199,7 @@ func (s screen) manageTunnel(ctx context.Context, name string) error {
 	config := t.Config
 	options := []string{"Edit tunnel", "View logs", "Stop/Start", "Status"}
 	if role == "server" {
-		options = append(options, "Get join link", "TLS Certificates")
+		options = append(options, "Get join link")
 	} else {
 		config = t.ClientConfig
 	}
@@ -222,11 +236,6 @@ func (s screen) manageTunnel(ctx context.Context, name string) error {
 			err = t.Service(ctx, role, strings.ToLower(options[choice]), s.app.out, s.app.errOut)
 		case "Get join link":
 			err = s.app.Run(ctx, []string{"link", name})
-		case "TLS Certificates":
-			if err := s.certificates(ctx, name); err != nil {
-				return err
-			}
-			continue
 		case "Delete":
 			answer, promptErr := s.prompt(ctx, "Delete "+name+" ("+role+")? [y/N]")
 			if promptErr != nil {
@@ -276,33 +285,6 @@ func (s screen) editTunnel(ctx context.Context, t manager.Tunnel, role, config s
 		return fmt.Errorf("invalid configuration: %w", err)
 	}
 	return t.Service(ctx, role, "restart", s.app.out, s.app.errOut)
-}
-
-func (s screen) certificates(ctx context.Context, name string) error {
-	choices := []string{"Show or generate pinned certificate", "Rotate pinned certificate", "Back"}
-	for ctx.Err() == nil {
-		choice, err := s.choose(ctx, "TLS Certificates — "+name, choices)
-		if err != nil {
-			return err
-		}
-		args := []string{"tls", "generate", name}
-		switch choice {
-		case 0:
-		case 1:
-			confirm, err := s.choose(ctx, "Rotate pinned certificate? Restart the server and share a new join link afterward.", []string{"Cancel", "Rotate"})
-			if err != nil {
-				return err
-			}
-			if confirm != 1 {
-				continue
-			}
-			args = append(args, "--rotate")
-		default:
-			return nil
-		}
-		s.result(ctx, s.app.Run(ctx, args))
-	}
-	return nil
 }
 
 func (s screen) result(ctx context.Context, err error) {

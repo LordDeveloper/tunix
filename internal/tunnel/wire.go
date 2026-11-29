@@ -2,7 +2,8 @@ package tunnel
 
 import (
 	"context"
-	"crypto/tls"
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -105,20 +106,17 @@ func writeAll(w io.Writer, b []byte) error {
 
 type carrierDialer struct {
 	join Join
-	tls  *tls.Config
 }
 
 func newCarrierDialer(j Join) *carrierDialer {
-	config := j.tlsConfig()
-	config.ClientSessionCache = tls.NewLRUClientSessionCache(1)
-	d := &carrierDialer{join: j, tls: config}
-	return d
+	return &carrierDialer{join: j}
+
 }
 
 func (d *carrierDialer) open(ctx context.Context) (net.Conn, error) {
 	j := d.join
 
-	c, err := dialTLS(ctx, j.Endpoint, d.tls)
+	c, err := (&net.Dialer{}).DialContext(ctx, "tcp", j.Endpoint)
 	if err != nil {
 		return nil, err
 	}
@@ -358,4 +356,12 @@ func relay(ctx context.Context, local *net.TCPConn, wire net.Conn, timeout, half
 	if role == "client" && r.Proxy && outboundBytes == 0 && inboundBytes > 0 {
 		d.tcpFailure(role, "backend_closed_without_reply", transport, r, nil)
 	}
+}
+
+func joinProof(key, nonce []byte, p Packet) []byte {
+	mac := hmac.New(sha256.New, key)
+	mac.Write(nonce)
+	data, _ := json.Marshal(p)
+	mac.Write(data)
+	return mac.Sum(nil)
 }

@@ -7,13 +7,12 @@ import (
 	"log/slog"
 	"net"
 	"path/filepath"
-	"strings"
 )
 
 // Layout holds private storage for a managed tunnel.
 type Layout struct {
 	Name         string
-	Certificates string
+	KeyDirectory string
 }
 
 func configured(config string, layout Layout) (Settings, error) {
@@ -21,20 +20,10 @@ func configured(config string, layout Layout) (Settings, error) {
 	if err != nil {
 		return cfg, err
 	}
-	cfg.CertDir = layout.Certificates
+	cfg.CertDir = layout.KeyDirectory
 	cfg.Name = layout.Name
 	if cfg.CertDir == "" {
-		cfg.CertDir = filepath.Join(filepath.Dir(config), "certificates")
-	}
-	if layout.Name != "" && cfg.Carrier.Certificate == "public" {
-		cfg.Carrier.CertFile, err = localCertificate(config, cfg.CertDir, cfg.Carrier.CertFile)
-		if err != nil {
-			return cfg, fmt.Errorf("carrier.cert_file: %w", err)
-		}
-		cfg.Carrier.KeyFile, err = localCertificate(config, cfg.CertDir, cfg.Carrier.KeyFile)
-		if err != nil {
-			return cfg, fmt.Errorf("carrier.key_file: %w", err)
-		}
+		cfg.CertDir = filepath.Dir(config)
 	}
 	return cfg, nil
 }
@@ -53,6 +42,9 @@ func JoinLink(config string, layout Layout, override string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if cfg.Transport == "gre" && override != "" {
+		return "", fmt.Errorf("GRE endpoints are set in server.yaml")
+	}
 	if override != "" {
 		if err := endpoint(override, false); err != nil {
 			return "", fmt.Errorf("link endpoint: %w", err)
@@ -67,11 +59,23 @@ func Run(ctx context.Context, config string, layout Layout, stdout io.Writer, re
 	if err != nil {
 		return err
 	}
+	if cfg.Transport == "gre" {
+		j, _, _ := identity(cfg)
+		return runGRE(ctx, cfg.GRELocal, cfg.GREPeer, cfg.IPv4Subnet, false, func() error {
+			if _, err := fmt.Fprintln(stdout, j.link()); err != nil {
+				return err
+			}
+			if ready != nil {
+				return ready()
+			}
+			return nil
+		})
+	}
 	srv, err := bindServer(cfg)
 	if err != nil {
 		return err
 	}
-	slog.Info("server ready", "listen", cfg.Listen, "transport", cfg.Transport, "carrier", cfg.Carrier.Type, "certificate_mode", cfg.Carrier.Certificate)
+	slog.Info("server ready", "listen", cfg.Listen, "transport", cfg.Transport, "carrier", defaultCarrier)
 
 	if _, err = fmt.Fprintln(stdout, srv.join.link()); err != nil {
 		srv.closeListeners()
@@ -97,25 +101,6 @@ func Run(ctx context.Context, config string, layout Layout, stdout io.Writer, re
 	return nil
 }
 
-func localCertificate(config, directory, value string) (string, error) {
-	if !filepath.IsAbs(value) {
-		value = filepath.Join(filepath.Dir(config), value)
-	}
-	root, err := filepath.EvalSymlinks(directory)
-	if err != nil {
-		return "", err
-	}
-	target, err := filepath.EvalSymlinks(value)
-	if err != nil {
-		return "", err
-	}
-	rel, err := filepath.Rel(root, target)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("must resolve inside %s", directory)
-	}
-	return target, nil
-}
-
 func Connect(ctx context.Context, link string) error {
 	j, err := decodeJoin(link)
 	if err != nil {
@@ -129,6 +114,9 @@ func TCPPorts(path string) ([]string, error) {
 	c, err := loadConfig(path)
 	if err != nil {
 		return nil, err
+	}
+	if c.Transport == "gre" {
+		return nil, nil
 	}
 	_, p, err := net.SplitHostPort(c.Listen)
 	if err != nil {

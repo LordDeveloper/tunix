@@ -12,7 +12,7 @@ import (
 	"github.com/LordDeveloper/tunix/internal/tunnel"
 )
 
-var usage = errors.New("usage: tunix run NAME | tunix run -c server.yaml | tunix join '<link>' | tunix create NAME [tcp|tcpmux [IPV4_SUBNET]] | tunix list | tunix service start|stop|restart | tunix start|stop|status|logs NAME | tunix restart NAME [server|client] | tunix link NAME [HOST:PORT] | tunix tls generate NAME [--rotate] | tunix update | tunix version")
+var usage = errors.New("usage: tunix run NAME | tunix run -c server.yaml | tunix join '<link>' | tunix create NAME [tcp|tcpmux [IPV4_SUBNET]] | tunix create NAME gre IPV4_SUBNET LOCAL_IP PEER_IP | tunix list | tunix service start|stop|restart | tunix start|stop|status|logs NAME | tunix restart NAME [server|client] | tunix link NAME [HOST:PORT] | tunix update | tunix version")
 
 type App struct {
 	version     string
@@ -93,6 +93,9 @@ func (a *App) Run(ctx context.Context, args []string) error {
 		}
 		return tunnel.ConnectCached(ctx, t.Name, data, manager.NotifyReady)
 	case "create":
+		if len(args) == 6 && args[2] == "gre" {
+			return a.create(ctx, args[1], "gre", "", "", args[3:]...)
+		}
 		if len(args) < 2 || len(args) > 4 {
 			return usage
 		}
@@ -120,24 +123,6 @@ func (a *App) Run(ctx context.Context, args []string) error {
 			}
 		}
 		return nil
-	case "tls":
-		if (len(args) != 3 && (len(args) != 4 || args[3] != "--rotate")) || args[1] != "generate" {
-			return usage
-		}
-		t, err := a.store.Open(args[2])
-		if err != nil {
-			return err
-		}
-		generate := tunnel.GenerateTLS
-		if len(args) == 4 {
-			generate = tunnel.RotateTLS
-		}
-		fingerprint, err := generate(t.Certificates)
-		if err != nil {
-			return err
-		}
-		_, err = fmt.Fprintf(a.out, "TLS identity: %s/identity.pem\nSHA-256: %s\n", t.Certificates, fingerprint)
-		return err
 	case "restart":
 		if len(args) != 2 && (len(args) != 3 || (args[2] != "server" && args[2] != "client")) {
 			return usage
