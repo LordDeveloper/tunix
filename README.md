@@ -86,13 +86,11 @@ Creating a tunnel prints its join link. Retrieve it later with **Get join link**
 The join link is `tunix://` followed by standard Base64 of a JSON object. It contains the format version, authentication data, and the name for a managed tunnel.
 
 
-### GRE
+### v3 preview
 
-```sh
-sudo tunix create office gre 10.77.0.0/30 PEER_IPV4
-```
+Both peers use an authenticated encrypted TCP transport on one listening port. Authentication uses the secret in a new, version-4 join link, with automatically generated TLS identities. Configuration names `tcp` and `tcpmux` load as compatibility aliases for the single secure transport. Existing forwarding rule syntax is accepted.
 
-Enter the peer’s reachable outer IPv4. Tunix selects the local outer IPv4 from the route to the peer. In the interactive menu, press Enter to accept the random private /30. Run the command on the server, then join on the peer using the generated link. Linux creates a GRE interface on both sides. Allow IP protocol 47 between the endpoints. GRE carries routed IP traffic and uses the private subnet for the two tunnel addresses. GRE has no encryption or peer authentication. The TCP modes use plaintext with a shared-key challenge for connection admission. Use these transports only on trusted networks. Upgrade both peers and generate new TCP join links when migrating from TLS.
+With `ipv4_subnet` configured, Linux must have `/dev/net/tun` and services need CAP_NET_ADMIN. Apply the preview on dedicated hosts using foreground commands and new configuration files. Stable system services can coexist on separate hosts or ports. The preview is published as a prerelease and excluded from the stable updater.
 
 ### Source layout
 
@@ -102,7 +100,7 @@ Enter the peer’s reachable outer IPv4. Tunix selects the local outer IPv4 from
 - `internal/tunnel` contains the forwarding protocol and transports.
 - `internal/release` handles checksum-verified updates.
 
-### Dedicated TCP connections over plain TCP
+### Dedicated TCP connections over secure TCP
 
 Replace `tunnel.example.com` with the public hostname or IP. The example uses an automatically generated certificate pinned by the join link.
 
@@ -119,7 +117,7 @@ forwarders:
   - "tcp://500"
 ```
 
-### Multiplexed TCP streams over plain TCP
+### Multiplexed TCP streams over secure TCP
 
 ```yaml
 listen: "0.0.0.0:4443"
@@ -146,7 +144,7 @@ ipv4_subnet: 10.77.0.0/30
 
 Use a subnet unused on both hosts. In this example the server uses `10.77.0.1` and the client uses `10.77.0.2`. Upgrade both peers before enabling the setting. Existing join links still work. Each peer can ping the other and connect to services bound to its private address. Host firewall rules still apply.
 
-Linux peers need `ip`, `nft`, NFQUEUE, CAP_NET_ADMIN and CAP_NET_RAW. Tunix adds a /32 address to the existing loopback device and a host route to the peer for the duration of the session. Upgraded peers use five authenticated TCP connections to the existing carrier endpoint. One carries ICMP and four share data flows with bounded queues. A peer that supports only one connection can still connect. Omit the setting for regular port forwarding alone.
+Linux peers need `ip`, `nft`, NFQUEUE, CAP_NET_ADMIN and CAP_NET_RAW. Tunix assigns a private address to a Linux TUN interface for the duration of the session. Upgraded peers use five authenticated TLS connections to the existing carrier endpoint. One carries ICMP and four share data flows with bounded queues. A peer that supports only one connection can still connect. Omit the setting for regular port forwarding alone.
 
 ### Forwarder syntax
 

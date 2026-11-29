@@ -33,13 +33,13 @@ func TestMenu(t *testing.T) {
 		"journalctl": `printf 'journal for %s\n' "$*"`,
 	})
 	var stdout, stderr bytes.Buffer
-	app := New("test-build", strings.NewReader("2\neast\n2\n9443\ntunnel.example.com\n\n1\n1\n1\n2\n5\n8\n2\n6\n"), &stdout, &stderr)
+	app := New("test-build", strings.NewReader("2\neast\n1\n9443\ntunnel.example.com\n\n1\n1\n1\n2\n5\n8\n2\n6\n"), &stdout, &stderr)
 	app.store.Root = t.TempDir()
 	app.store.UnitDir = t.TempDir()
 	if err := app.Run(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"TUNIX test-build", "Manage Tunnels", "Create Tunnel", "Join tunnel", "Update", "Tunnel east created.", "Join link: tunix://", "Get join link", "nano opened", "Tunnel east (server)\nPrivate IPv4: disabled\nTunnel listener: 0.0.0.0:9443 (tcpmux)\nConfigured forwarders:", "journal for", "--lines=25", "--follow", "_PID=1000", "tunnels/east/server.yaml"} {
+	for _, want := range []string{"TUNIX test-build", "Manage Tunnels", "Create Tunnel", "Join tunnel", "Update", "Tunnel east created.", "Join link: tunix://", "Get join link", "nano opened", "Tunnel east (server)\nPrivate IPv4: disabled\nTunnel listener: 0.0.0.0:9443 (secure)\nConfigured forwarders:", "journal for", "--lines=25", "--follow", "_PID=1000", "tunnels/east/server.yaml"} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Errorf("missing %q in %s", want, stdout.String())
 		}
@@ -48,7 +48,7 @@ func TestMenu(t *testing.T) {
 		t.Fatal(stderr.String())
 	}
 	cfg, err := os.ReadFile(filepath.Join(app.store.Root, "tunnels", "east", "server.yaml"))
-	if err != nil || !bytes.Contains(cfg, []byte("transport: tcpmux")) || !bytes.Contains(cfg, []byte("tunnel.example.com:9443")) {
+	if err != nil || !bytes.Contains(cfg, []byte("transport: secure")) || !bytes.Contains(cfg, []byte("tunnel.example.com:9443")) {
 		t.Fatalf("wrong template %s: %v", cfg, err)
 	}
 

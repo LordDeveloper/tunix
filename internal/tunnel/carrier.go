@@ -2,6 +2,7 @@ package tunnel
 
 import (
 	"context"
+	"crypto/tls"
 	"log/slog"
 	"net"
 	"sync"
@@ -11,6 +12,9 @@ import (
 func traceTCP(c net.Conn, transport, carrier, direction string) func() {
 	if !slog.Default().Enabled(context.Background(), slog.LevelDebug) {
 		return func() {}
+	}
+	if secure, ok := c.(*tls.Conn); ok {
+		c = secure.NetConn()
 	}
 	tcp, ok := c.(*net.TCPConn)
 	if !ok {

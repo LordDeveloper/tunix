@@ -57,9 +57,7 @@ func (d *carrierDialer) connect(ctx context.Context, timeout time.Duration, p Pa
 
 func runClient(ctx context.Context, j Join) error { return clientLoop(ctx, j, nil) }
 func clientLoop(ctx context.Context, j Join, ready func() error) error {
-	if j.Transport == "gre" {
-		return runGRE(ctx, j.GRELocal, j.GREPeer, j.IPv4Subnet, true, ready)
-	}
+
 	ctx, restart := restartContext(ctx)
 	defer restart.cancel()
 	joined := false

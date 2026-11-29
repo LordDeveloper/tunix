@@ -14,15 +14,12 @@ import (
 )
 
 type Join struct {
-	V          int    `json:"v"`
-	Name       string `json:"name,omitempty"`
-	Endpoint   string `json:"endpoint,omitempty"`
-	Transport  string `json:"transport,omitempty"`
-	Carrier    string `json:"carrier,omitempty"`
-	GRELocal   string `json:"gre_local,omitempty"`
-	GREPeer    string `json:"gre_peer,omitempty"`
-	IPv4Subnet string `json:"ipv4_subnet,omitempty"`
-	Key        []byte `json:"key"`
+	V         int    `json:"v"`
+	Name      string `json:"name,omitempty"`
+	Endpoint  string `json:"endpoint,omitempty"`
+	Transport string `json:"transport,omitempty"`
+	Carrier   string `json:"carrier,omitempty"`
+	Key       []byte `json:"key"`
 }
 
 const (
@@ -32,7 +29,7 @@ const (
 )
 
 func (j Join) link() string {
-	if j.V == 3 {
+	if j.V == 4 {
 		if j.Endpoint == defaultEndpoint {
 			j.Endpoint = ""
 		}
@@ -64,10 +61,10 @@ func decodeJoin(link string) (Join, error) {
 	}
 	d := json.NewDecoder(bytes.NewReader(b))
 	d.DisallowUnknownFields()
-	if d.Decode(&j) != nil || d.Decode(new(any)) != io.EOF || j.V != 3 {
+	if d.Decode(&j) != nil || d.Decode(new(any)) != io.EOF || j.V != 4 {
 		return Join{}, invalid
 	}
-	if j.V == 3 {
+	if j.V == 4 {
 		if j.Endpoint == "" {
 			j.Endpoint = defaultEndpoint
 		}
@@ -78,12 +75,6 @@ func decodeJoin(link string) (Join, error) {
 
 			j.Carrier = defaultCarrier
 		}
-	}
-	if j.Transport == "gre" {
-		if _, _, err := privatePair(j.IPv4Subnet); err != nil || !greAddress(j.GRELocal) || !greAddress(j.GREPeer) || j.GRELocal == j.GREPeer {
-			return Join{}, invalid
-		}
-		return j, nil
 	}
 
 	if len(j.Key) != 32 || endpoint(j.Endpoint, false) != nil ||
@@ -167,11 +158,8 @@ func privateDirectory(dir string) error {
 }
 
 func identity(c Settings) (Join, struct{}, error) {
-	j := Join{V: 3, Name: c.Name, Endpoint: c.Advertise, Transport: c.Transport, Carrier: defaultCarrier}
-	if c.Transport == "gre" {
-		j.GRELocal, j.GREPeer, j.IPv4Subnet = c.GREPeer, c.GRELocal, c.IPv4Subnet
-		return j, struct{}{}, nil
-	}
+	j := Join{V: 4, Name: c.Name, Endpoint: c.Advertise, Transport: c.Transport, Carrier: defaultCarrier}
+
 	if err := privateDirectory(c.CertDir); err != nil {
 		return j, struct{}{}, err
 	}

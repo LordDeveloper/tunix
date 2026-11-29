@@ -103,8 +103,8 @@ func (s Store) Create(name, transport string) (Tunnel, error) {
 }
 
 func (s Store) CreateWithOptions(name, transport, requestedPort, advertisedHost string, ipv4Subnet ...string) (Tunnel, error) {
-	if transport != "tcp" && transport != "tcpmux" && transport != "gre" {
-		return Tunnel{}, errors.New("transport must be tcp, tcpmux or gre")
+	if transport != "tcp" && transport != "tcpmux" && transport != "secure" {
+		return Tunnel{}, errors.New("transport must be secure (tcp and tcpmux are migration aliases)")
 	}
 	t, err := s.paths(name)
 	if err != nil {
@@ -187,23 +187,7 @@ forwarders: []
 	if len(ipv4Subnet) > 0 && ipv4Subnet[0] != "" {
 		config += fmt.Sprintf("ipv4_subnet: %q\n", ipv4Subnet[0])
 	}
-	if transport == "gre" {
-		var local, peer string
-		switch len(ipv4Subnet) {
-		case 2:
-			peer = ipv4Subnet[1]
-			var err error
-			local, err = tunnel.GRESourceIPv4(peer)
-			if err != nil {
-				return t, err
-			}
-		case 3:
-			local, peer = ipv4Subnet[1], ipv4Subnet[2]
-		default:
-			return t, errors.New("GRE requires a private subnet and a reachable peer IPv4")
-		}
-		config += fmt.Sprintf("gre_local: %q\ngre_peer: %q\n", local, peer)
-	}
+
 	if err := os.WriteFile(filepath.Join(stage, "server.yaml"), []byte(config), 0600); err != nil {
 		return t, err
 	}

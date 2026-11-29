@@ -12,7 +12,7 @@ import (
 	"github.com/LordDeveloper/tunix/internal/tunnel"
 )
 
-var usage = errors.New("usage: tunix run NAME | tunix run -c server.yaml | tunix join '<link>' | tunix create NAME [tcp|tcpmux [IPV4_SUBNET]] | tunix create NAME gre IPV4_SUBNET [LOCAL_IP] PEER_IP | tunix list | tunix service start|stop|restart | tunix start|stop|status|logs NAME | tunix restart NAME [server|client] | tunix link NAME [HOST:PORT] | tunix update | tunix version")
+var usage = errors.New("usage: tunix run NAME | tunix run -c server.yaml | tunix join '<link>' | tunix create NAME [secure [IPV4_SUBNET]] | tunix list | tunix service start|stop|restart | tunix start|stop|status|logs NAME | tunix restart NAME [server|client] | tunix link NAME [HOST:PORT] | tunix update | tunix version")
 
 type App struct {
 	version     string
@@ -93,13 +93,11 @@ func (a *App) Run(ctx context.Context, args []string) error {
 		}
 		return tunnel.ConnectCached(ctx, t.Name, data, manager.NotifyReady)
 	case "create":
-		if (len(args) == 5 || len(args) == 6) && args[2] == "gre" {
-			return a.create(ctx, args[1], "gre", "", "", args[3:]...)
-		}
+
 		if len(args) < 2 || len(args) > 4 {
 			return usage
 		}
-		transport := "tcp"
+		transport := "secure"
 		if len(args) >= 3 {
 			transport = args[2]
 		}

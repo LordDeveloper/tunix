@@ -2,7 +2,6 @@ package tunnel
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -10,11 +9,11 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"os"
 	"os/exec"
 	"sync"
 	"time"
 
-	nf "github.com/florianl/go-nfqueue/v2"
 	"golang.org/x/sys/unix"
 )
 
@@ -44,90 +43,56 @@ func startIPv4(ctx context.Context, cancel context.CancelFunc, lanes []net.Conn,
 	if client {
 		local, peer = peer, local
 	}
-	key := sha256.Sum256([]byte("ipv4/" + local.String()))
-	table := fmt.Sprintf("tunix_ip_%x", key[:8])
-	number := binary.BigEndian.Uint16(key[:2])
-	queue, err := nf.Open(&nf.Config{NfQueue: number, AfFamily: unix.AF_INET, Copymode: nf.NfQnlCopyPacket, MaxPacketLen: 65535, MaxQueueLen: 1024, WriteTimeout: time.Second})
+	iface, err := openTunnelDevice()
 	if err != nil {
 		return err
 	}
-	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_RAW|unix.SOCK_CLOEXEC, unix.IPPROTO_RAW)
-	if err != nil {
-		queue.Close()
+	if err := ipRoute("addr", "add", local.String()+"/30", "dev", iface.name); err != nil {
+		iface.Close()
 		return err
 	}
-	var address, route, firewall, running bool
-	cleanup := func() {
-		if route {
-			ipRoute("route", "del", peer.String()+"/32", "dev", "lo", "src", local.String())
-		}
-		if firewall {
-			nftScript("delete table ip " + table + "\n")
-		}
-		queue.Close()
-		unix.Close(fd)
-		if address {
-			ipRoute("addr", "del", local.String()+"/32", "dev", "lo")
-		}
-	}
-	defer func() {
-		if !running {
-			cleanup()
-		}
-	}()
-	if err = unix.SetsockoptString(fd, unix.SOL_SOCKET, unix.SO_BINDTODEVICE, "lo"); err != nil {
+	if err := ipRoute("link", "set", "dev", iface.name, "mtu", "1400", "up"); err != nil {
+		iface.Close()
 		return err
 	}
 	queues := make([]chan []byte, len(lanes))
 	for i := range queues {
 		queues[i] = make(chan []byte, 64)
 	}
-	if err = queue.Register(ctx, func(a nf.Attribute) int {
-		if a.PacketID == nil {
-			return 0
-		}
-		if a.Payload != nil && validIPv4(*a.Payload, local, peer) {
-			packets := queues[ipv4Lane(*a.Payload, len(lanes))]
-			select {
-			case packets <- append([]byte(nil), (*a.Payload)...):
-			default:
-			}
-		}
-		if err := queue.SetVerdict(*a.PacketID, nf.NfDrop); err != nil && ctx.Err() == nil {
-			slog.Debug("IPv4 verdict failed", "error", err)
-		}
-		return 0
-	}); err != nil {
-		return err
-	}
-	if err = ipRoute("addr", "add", local.String()+"/32", "dev", "lo"); err != nil {
-		return err
-	}
-	address = true
-	rules := fmt.Sprintf("add table ip %s\nflush table ip %s\nadd chain ip %s packets { type filter hook output priority 10; policy accept; }\nadd rule ip %s packets oifname \"lo\" ip saddr %s ip daddr %s queue num %d\n", table, table, table, table, local, peer, number)
-	if err = nftScript(rules); err != nil {
-		return err
-	}
-	firewall = true
-	if err = ipRoute("route", "add", peer.String()+"/32", "dev", "lo", "src", local.String(), "mtu", "1400"); err != nil {
-		return err
-	}
-	route = true
-	running = true
 	slog.Info("private IPv4 ready", "local_ipv4", local.String(), "gateway", peer.String(), "carriers", len(lanes))
 	launch(func() {
-		defer cleanup()
+		defer iface.Close()
+		stop := context.AfterFunc(ctx, func() { iface.Close() })
+		defer stop()
 		var workers sync.WaitGroup
 		for i, wire := range lanes {
 			packets := queues[i]
-			workers.Go(func() { relayIPv4(ctx, cancel, wire, packets, timeout, fd, local, peer) })
+			workers.Go(func() { relayIPv4(ctx, cancel, wire, packets, timeout, iface, local, peer) })
 		}
+		workers.Go(func() {
+			defer cancel()
+			var buffer [65535]byte
+			for ctx.Err() == nil {
+				n, err := iface.Read(buffer[:])
+				if err != nil {
+					return
+				}
+				packet := buffer[:n]
+				if !validIPv4(packet, local, peer) {
+					continue
+				}
+				queue := queues[ipv4Lane(packet, len(lanes))]
+				if len(queue) < cap(queue) {
+					queue <- append([]byte(nil), packet...)
+				}
+			}
+		})
 		workers.Wait()
 	})
 	return nil
 }
 
-func relayIPv4(ctx context.Context, cancel context.CancelFunc, wire net.Conn, packets <-chan []byte, timeout time.Duration, fd int, local, peer netip.Addr) {
+func relayIPv4(ctx context.Context, cancel context.CancelFunc, wire net.Conn, packets <-chan []byte, timeout time.Duration, iface *tunnelDevice, local, peer netip.Addr) {
 
 	defer wire.Close()
 	defer cancel()
@@ -166,8 +131,8 @@ func relayIPv4(ctx context.Context, cancel context.CancelFunc, wire net.Conn, pa
 		if !validIPv4(b, peer, local) {
 			return
 		}
-		if err := unix.Sendto(fd, b, unix.MSG_DONTWAIT, &unix.SockaddrInet4{Addr: local.As4()}); err != nil {
-			slog.Debug("IPv4 delivery failed", "error", err)
+		if _, err := iface.Write(b); err != nil {
+			return
 		}
 	}
 }
@@ -198,4 +163,26 @@ func ipv4Lane(packet []byte, count int) int {
 	key *= 0x7feb352d
 	key ^= key >> 15
 	return 1 + int(key%uint32(count-1))
+}
+
+type tunnelDevice struct {
+	*os.File
+	name string
+}
+
+func openTunnelDevice() (*tunnelDevice, error) {
+	request, err := unix.NewIfreq("tunix%d")
+	if err != nil {
+		return nil, err
+	}
+	request.SetUint16(unix.IFF_TUN | unix.IFF_NO_PI)
+	fd, err := unix.Open("/dev/net/tun", unix.O_RDWR|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, fmt.Errorf("open TUN: %w", err)
+	}
+	if err := unix.IoctlIfreq(fd, unix.TUNSETIFF, request); err != nil {
+		unix.Close(fd)
+		return nil, fmt.Errorf("configure TUN: %w", err)
+	}
+	return &tunnelDevice{File: os.NewFile(uintptr(fd), "/dev/net/tun"), name: request.Name()}, nil
 }

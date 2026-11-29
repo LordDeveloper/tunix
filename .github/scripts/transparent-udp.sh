@@ -19,13 +19,18 @@ link() {
  ip -n "$1" link set dev "$2" up
  ip -n "$3" link set dev "$4" up
 }
+if [[ ! -c /dev/net/tun ]]; then
+ modprobe tun
+ mkdir -p /dev/net
+ test -c /dev/net/tun || mknod /dev/net/tun c 10 200
+fi
 link ta public tu user 192.0.2.1 192.0.2.2
 link ta tunab tb tunba 198.51.100.1 198.51.100.2
 ip -n tb route add default via 198.51.100.1
 cat > server.yaml <<'YAML'
 listen: 198.51.100.1:8443
 advertise: 198.51.100.1:8443
-transport: tcpmux
+transport: secure
 ipv4_subnet: 10.77.0.0/30
 carrier:
   type: tls
@@ -101,19 +106,3 @@ for port in [500,4500]:
   assert peer==('192.0.2.1',port) and data==f'192.0.2.2:{s.getsockname()[1]} hello'.encode()
 PY
 then cat server.log client.log; exit 1; fi
-
-cat > gre.yaml <<'YAML'
-transport: gre
-gre_local: 198.51.100.1
-gre_peer: 198.51.100.2
-ipv4_subnet: 10.78.0.0/30
-YAML
-modprobe ip_gre
-ip netns exec ta "$bin" run -c "$dir/gre.yaml" > gre.link 2>gre-server.log &
-for i in {1..80}; do test -s gre.link && break; sleep .1; done
-ip netns exec tb "$bin" join "$(head -1 gre.link)" >gre-client.out 2>gre-client.log &
-for i in {1..80}; do grep -q 'private IPv4 ready' gre-client.log && break; sleep .1; done
-if ! ip netns exec ta ping -c 2 -W 2 10.78.0.2 || ! ip netns exec tb ping -c 2 -W 2 10.78.0.1; then
- cat gre-server.log gre-client.log
- exit 1
-fi

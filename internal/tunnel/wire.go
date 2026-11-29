@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -105,18 +106,19 @@ func writeAll(w io.Writer, b []byte) error {
 }
 
 type carrierDialer struct {
-	join Join
+	join     Join
+	security *tls.Config
 }
 
 func newCarrierDialer(j Join) *carrierDialer {
-	return &carrierDialer{join: j}
+	return &carrierDialer{join: j, security: secureCarrier(j.Key, false)}
 
 }
 
 func (d *carrierDialer) open(ctx context.Context) (net.Conn, error) {
 	j := d.join
 
-	c, err := (&net.Dialer{}).DialContext(ctx, "tcp", j.Endpoint)
+	c, err := (&tls.Dialer{Config: d.security}).DialContext(ctx, "tcp", j.Endpoint)
 	if err != nil {
 		return nil, err
 	}

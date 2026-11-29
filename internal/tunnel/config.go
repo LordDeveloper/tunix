@@ -17,8 +17,6 @@ import (
 )
 
 type Settings struct {
-	GRELocal   string `yaml:"gre_local"`
-	GREPeer    string `yaml:"gre_peer"`
 	IPv4Subnet string `yaml:"ipv4_subnet"`
 	Name       string `yaml:"-"`
 	Listen     string `yaml:"listen"`
@@ -237,16 +235,7 @@ func (c *Settings) validate() error {
 			return err
 		}
 	}
-	if c.Transport == "gre" {
-		if !greAddress(c.GRELocal) || !greAddress(c.GREPeer) || c.GRELocal == c.GREPeer || c.IPv4Subnet == "" || len(c.Forwarders) != 0 {
-			return errors.New("GRE requires distinct gre_local and gre_peer IPv4 addresses, ipv4_subnet and no port forwarders")
-		}
-		subnet, _ := netip.ParsePrefix(c.IPv4Subnet)
-		if subnet.Contains(netip.MustParseAddr(c.GRELocal)) || subnet.Contains(netip.MustParseAddr(c.GREPeer)) {
-			return errors.New("GRE outer endpoints must be outside the private tunnel subnet")
-		}
-		return nil
-	}
+
 	if err := endpoint(c.Listen, true); err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}
@@ -268,8 +257,8 @@ func (c *Settings) validate() error {
 		return fmt.Errorf("advertise: %w", err)
 	}
 
-	if c.Transport != "tcp" && c.Transport != "tcpmux" {
-		return errors.New("transport must be tcp, tcpmux or gre")
+	if c.Transport != "tcp" && c.Transport != "tcpmux" && c.Transport != "secure" {
+		return errors.New("transport must be secure")
 	}
 	times := []struct {
 		name  string

@@ -195,7 +195,7 @@ func TestTransportMatrix(t *testing.T) {
 				}
 				bad := srv.join
 				bad.Key = randomBytes(32)
-				if c, _, err := newCarrierDialer(bad).connect(context.Background(), time.Second, Packet{Kind: "control"}); !errors.Is(err, errDenied) {
+				if c, _, err := newCarrierDialer(bad).connect(context.Background(), time.Second, Packet{Kind: "control"}); err == nil {
 					if c != nil {
 						c.Close()
 					}

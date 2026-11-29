@@ -22,6 +22,7 @@ func configured(config string, layout Layout) (Settings, error) {
 	}
 	cfg.CertDir = layout.KeyDirectory
 	cfg.Name = layout.Name
+	cfg.Transport = "tcpmux"
 	if cfg.CertDir == "" {
 		cfg.CertDir = filepath.Dir(config)
 	}
@@ -42,9 +43,6 @@ func JoinLink(config string, layout Layout, override string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if cfg.Transport == "gre" && override != "" {
-		return "", fmt.Errorf("GRE endpoints are set in server.yaml")
-	}
 	if override != "" {
 		if err := endpoint(override, false); err != nil {
 			return "", fmt.Errorf("link endpoint: %w", err)
@@ -59,18 +57,7 @@ func Run(ctx context.Context, config string, layout Layout, stdout io.Writer, re
 	if err != nil {
 		return err
 	}
-	if cfg.Transport == "gre" {
-		j, _, _ := identity(cfg)
-		return runGRE(ctx, cfg.GRELocal, cfg.GREPeer, cfg.IPv4Subnet, false, func() error {
-			if _, err := fmt.Fprintln(stdout, j.link()); err != nil {
-				return err
-			}
-			if ready != nil {
-				return ready()
-			}
-			return nil
-		})
-	}
+
 	srv, err := bindServer(cfg)
 	if err != nil {
 		return err
@@ -114,9 +101,6 @@ func TCPPorts(path string) ([]string, error) {
 	c, err := loadConfig(path)
 	if err != nil {
 		return nil, err
-	}
-	if c.Transport == "gre" {
-		return nil, nil
 	}
 	_, p, err := net.SplitHostPort(c.Listen)
 	if err != nil {

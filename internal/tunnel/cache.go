@@ -11,9 +11,6 @@ import (
 )
 
 type cachedClient struct {
-	GRELocal   string `yaml:"gre_local,omitempty"`
-	GREPeer    string `yaml:"gre_peer,omitempty"`
-	IPv4Subnet string `yaml:"ipv4_subnet,omitempty"`
 	Version    int    `yaml:"version"`
 	Name       string `yaml:"name"`
 	Endpoint   string `yaml:"endpoint"`
@@ -28,7 +25,7 @@ func CacheLink(link string) (string, []byte, error) {
 		return j.Name, nil, err
 	}
 	data, err := yaml.Marshal(cachedClient{
-		GRELocal: j.GRELocal, GREPeer: j.GREPeer, IPv4Subnet: j.IPv4Subnet, Version: j.V, Name: j.Name, Endpoint: j.Endpoint, Transport: j.Transport, Carrier: j.Carrier,
+		Version: j.V, Name: j.Name, Endpoint: j.Endpoint, Transport: j.Transport, Carrier: j.Carrier,
 		Credential: base64.RawURLEncoding.EncodeToString(j.Key),
 	})
 	return j.Name, data, err
@@ -46,7 +43,7 @@ func parseCachedClient(name string, data []byte) (Join, error) {
 	if err != nil {
 		return Join{}, invalid
 	}
-	j := Join{GRELocal: c.GRELocal, GREPeer: c.GREPeer, IPv4Subnet: c.IPv4Subnet, V: c.Version, Name: c.Name, Endpoint: c.Endpoint, Transport: c.Transport, Carrier: c.Carrier, Key: credential}
+	j := Join{V: c.Version, Name: c.Name, Endpoint: c.Endpoint, Transport: c.Transport, Carrier: c.Carrier, Key: credential}
 	j, err = decodeJoin(j.link())
 	if err != nil {
 		return Join{}, invalid

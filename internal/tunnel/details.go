@@ -20,11 +20,8 @@ func WriteServerDetails(path string, out io.Writer) error {
 		}
 		fmt.Fprintf(out, "Local IPv4: %s\nGateway (peer): %s\n", local, peer)
 	}
-	if cfg.Transport == "gre" {
-		fmt.Fprintf(out, "GRE endpoints: %s -> %s\n", cfg.GRELocal, cfg.GREPeer)
-		return nil
-	}
-	fmt.Fprintf(out, "Tunnel listener: %s (%s)\n", cfg.Listen, cfg.Transport)
+
+	fmt.Fprintf(out, "Tunnel listener: %s (%s)\n", cfg.Listen, "secure")
 	fmt.Fprintln(out, "Configured forwarders:")
 	if len(cfg.Rules) == 0 {
 		fmt.Fprintln(out, "  None")

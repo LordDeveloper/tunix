@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/subtle"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -42,6 +43,7 @@ type server struct {
 	restart   *restartState
 	cfg       Settings
 	join      Join
+	security  *tls.Config
 	carrier   net.Listener
 	bound     []forwarder
 	listening map[Rule]bool
@@ -73,7 +75,7 @@ func bindServer(c Settings) (*server, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &server{listening: make(map[Rule]bool), cfg: c, join: j, handshake: make(chan struct{}, min(8192, c.MaxFlows+32))}
+	s := &server{listening: make(map[Rule]bool), cfg: c, join: j, security: secureCarrier(j.Key, true), handshake: make(chan struct{}, min(8192, c.MaxFlows+32))}
 	host, _, _ := net.SplitHostPort(c.Listen)
 	raw, err := net.Listen(listenNetwork("tcp", host), c.Listen)
 	if err != nil {
@@ -267,7 +269,7 @@ func (s *server) serveCarrier() {
 			raw.Close()
 			continue
 		}
-		s.launch(func() { s.handle(raw) })
+		s.launch(func() { s.handle(tls.Server(raw, s.security)) })
 	}
 }
 

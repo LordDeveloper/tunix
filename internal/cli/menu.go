@@ -58,26 +58,9 @@ func (a *App) menu(ctx context.Context) error {
 					name = suggested
 				}
 				var transport int
-				options := []string{"tcp", "tcpmux", "gre", "Back"}
+				options := []string{"Secure TCP", "Back"}
 				transport, err = s.choose(ctx, "Transport", options)
-				if err == nil && transport == 2 {
-					var octets [3]byte
-					rand.Read(octets[:])
-					suggested := fmt.Sprintf("10.%d.%d.%d/30", octets[0], octets[1], octets[2]&252)
-					var subnet, peer string
-					subnet, err = s.prompt(ctx, "Private IPv4 subnet ["+suggested+"]")
-					if subnet == "" || subnet == "auto" {
-						subnet = suggested
-					}
-					if err == nil {
-						peer, err = s.prompt(ctx, "Peer outer IPv4 (reachable before GRE starts)")
-					}
-					if err == nil {
-						err = a.create(ctx, name, "gre", "", "", subnet, peer)
-					}
-
-				}
-				if err == nil && transport >= 0 && transport < 2 {
+				if err == nil && transport == 0 {
 					var port, host string
 					port, err = s.prompt(ctx, "Tunnel port [automatic]")
 					if err == nil {
@@ -104,7 +87,7 @@ func (a *App) menu(ctx context.Context) error {
 							if subnet == "auto" {
 								subnet = suggested
 							}
-							err = a.create(ctx, name, options[transport], port, host, subnet)
+							err = a.create(ctx, name, "secure", port, host, subnet)
 						}
 					}
 				}

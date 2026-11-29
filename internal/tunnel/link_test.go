@@ -9,7 +9,7 @@ import (
 )
 
 func TestLinkOnlyContainsOverrides(t *testing.T) {
-	j := Join{V: 3, Name: "office", Endpoint: defaultEndpoint, Transport: defaultTransport, Carrier: defaultCarrier, Key: make([]byte, 32)}
+	j := Join{V: 4, Name: "office", Endpoint: defaultEndpoint, Transport: defaultTransport, Carrier: defaultCarrier, Key: make([]byte, 32)}
 	for _, override := range []bool{false, true} {
 		if override {
 			j.Endpoint = "example.test:9443"
@@ -42,7 +42,7 @@ func TestLinkOnlyContainsOverrides(t *testing.T) {
 		}
 		decoded, err = decodeJoin(strings.TrimPrefix(link, "tunix://"))
 		if err != nil || !reflect.DeepEqual(j, decoded) {
-			t.Fatalf("raw v3 compatibility: %v", err)
+			t.Fatalf("raw v4 compatibility: %v", err)
 		}
 	}
 }
