@@ -211,7 +211,12 @@ func (s screen) manageTunnel(ctx context.Context, name string) error {
 			continue
 		case "Stop/Start":
 			err = t.Service(ctx, role, "toggle", s.app.out, s.app.errOut)
-		case "Status", "Restart":
+		case "Status":
+			err = t.Details(ctx, role, s.app.out)
+			if err == nil {
+				err = t.Service(ctx, role, "status", s.app.out, s.app.errOut)
+			}
+		case "Restart":
 			err = t.Service(ctx, role, strings.ToLower(options[choice]), s.app.out, s.app.errOut)
 		case "Get join link":
 			err = s.app.Run(ctx, []string{"link", name})

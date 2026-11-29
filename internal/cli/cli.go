@@ -177,6 +177,11 @@ func (a *App) Run(ctx context.Context, args []string) error {
 		if !t.Has(role) && t.Has("client") {
 			role = "client"
 		}
+		if args[0] == "status" {
+			if err := t.Details(ctx, role, a.out); err != nil {
+				return err
+			}
+		}
 		return t.Service(ctx, role, args[0], a.out, a.errOut)
 	default:
 		return usage

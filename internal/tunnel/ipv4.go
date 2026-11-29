@@ -109,6 +109,7 @@ func startIPv4(ctx context.Context, cancel context.CancelFunc, wire net.Conn, su
 	}
 	route = true
 	running = true
+	slog.Info("private IPv4 ready", "local_ipv4", local.String(), "gateway", peer.String())
 	launch(func() {
 		defer cleanup()
 		defer wire.Close()
