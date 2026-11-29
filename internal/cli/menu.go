@@ -187,7 +187,10 @@ func (s screen) manageTunnel(ctx context.Context, name string) error {
 			}
 			continue
 		case "View logs":
-			err = s.viewLogs(ctx, t, role)
+			if err := s.viewLogs(ctx, t, role); err != nil {
+				s.result(ctx, err)
+			}
+			continue
 		case "Stop/Start":
 			err = t.Service(ctx, role, "toggle", s.app.out, s.app.errOut)
 		case "Status", "Restart":
