@@ -86,11 +86,11 @@ Creating a tunnel prints its join link. Retrieve it later with **Get join link**
 The join link is `tunix://` followed by standard Base64 of a JSON object. It contains the format version, authentication data, and the name for a managed tunnel.
 
 
-### v3 preview
+### Upgrading to v3
 
 Both peers use an authenticated encrypted TCP transport on one listening port. Authentication uses the secret in a new, version-4 join link, with automatically generated TLS identities. Configuration names `tcp` and `tcpmux` load as compatibility aliases for the single secure transport. Existing forwarding rule syntax is accepted.
 
-With `ipv4_subnet` configured, Linux must have `/dev/net/tun` and services need CAP_NET_ADMIN. Apply the preview on dedicated hosts using foreground commands and new configuration files. Stable system services can coexist on separate hosts or ports. The preview is published as a prerelease and excluded from the stable updater.
+With `ipv4_subnet` configured, Linux must have `/dev/net/tun` and services need CAP_NET_ADMIN. Upgrade both peers together. For v2 TCP tunnels, stop the old client, update both hosts, restart the server, and rejoin the client with a fresh link. Existing v3 beta links can still be used. Convert GRE configurations to the secure transport before starting them under v3.
 
 ### Source layout
 
