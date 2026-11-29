@@ -214,9 +214,32 @@ func (s *server) stop() {
 	s.workers.Wait()
 }
 
+// Keep the listening socket and its backlog across temporary resource exhaustion.
+func (s *server) accept(listener net.Listener) (net.Conn, error) {
+	delay := 10 * time.Millisecond
+	for {
+		conn, err := listener.Accept()
+		var temporary net.Error
+		if err == nil || s.ctx.Err() != nil || !errors.As(err, &temporary) || !temporary.Temporary() {
+			return conn, err
+		}
+		if delay == 10*time.Millisecond {
+			slog.Warn("TCP accept waiting for resources", "listen", listener.Addr(), "error", err)
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-s.ctx.Done():
+			timer.Stop()
+			return nil, s.ctx.Err()
+		case <-timer.C:
+		}
+		delay = min(2*delay, time.Second)
+	}
+}
+
 func (s *server) serveCarrier() {
 	for {
-		raw, err := s.carrier.Accept()
+		raw, err := s.accept(s.carrier)
 		if err != nil {
 			return
 		}
@@ -492,7 +515,7 @@ func (s *server) reportForwarders(reported map[Rule]bool, send func(Packet) erro
 
 func (s *server) acceptTCP(f forwarder) {
 	for {
-		c, err := f.tcp.Accept()
+		c, err := s.accept(f.tcp)
 		if err != nil {
 			return
 		}

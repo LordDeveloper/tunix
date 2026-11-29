@@ -177,7 +177,7 @@ For TCP rules, `pp` means PROXY protocol. `pp=1` places one PROXY v2 header befo
 | `write_timeout` | `15s` | Budget for a carrier or backend write. |
 | `keepalive` | `10s` | Control heartbeat interval. A control read times out after three intervals. |
 | `udp_idle` | `180s` | Idle expiry for a UDP association. |
-| `max_flows` | `1024` | Concurrent pending and active TCP flows per session. Range is 1–8192. |
+| `max_flows` | `4096` | Concurrent pending and active TCP flows per session. Range is 1–8192. |
 | `max_udp_associations` | `1024` | UDP associations per side per session. Range is 1–8192. |
 
 Durations use Go units such as `250ms`, `15s`, and `1m`. Configuration rejects unknown keys and duplicate listeners. The carrier listener must bind before the join link is emitted. If a forwarding socket cannot bind, tunix logs the failed rule, serves the remaining rules and retries the failed socket with backoff. Once the socket becomes available, that rule starts forwarding without restarting the tunnel.
