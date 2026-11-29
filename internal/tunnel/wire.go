@@ -14,6 +14,7 @@ import (
 	"net/http/httptrace"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/coder/websocket"
@@ -263,7 +264,13 @@ func relay(ctx context.Context, local *net.TCPConn, wire net.Conn, timeout time.
 			}
 			n := int(binary.BigEndian.Uint16(b))
 			if n == 0 {
-				receive <- local.CloseWrite()
+				err := local.CloseWrite()
+				// Linux may already have completed this shutdown. Let the reader
+				// drain buffered bytes or report the original peer reset.
+				if errors.Is(err, syscall.ENOTCONN) {
+					err = nil
+				}
+				receive <- err
 				return
 			}
 			if n > chunk {
@@ -314,6 +321,16 @@ func relay(ctx context.Context, local *net.TCPConn, wire net.Conn, timeout time.
 		return
 	}
 	if first != nil {
+		var socketErr *net.OpError
+		if errors.As(first, &socketErr) && (errors.Is(first, syscall.ECONNRESET) || errors.Is(first, syscall.EPIPE)) {
+			if socketErr.Source != nil && socketErr.Source.String() == local.LocalAddr().String() && socketErr.Addr != nil && socketErr.Addr.String() == local.RemoteAddr().String() {
+				if role == "client" {
+					stage = "backend_" + socketErr.Op
+				} else {
+					stage = "frontend_" + socketErr.Op
+				}
+			}
+		}
 		d.tcpFailure(role, stage, transport, r, first)
 		return
 	}
