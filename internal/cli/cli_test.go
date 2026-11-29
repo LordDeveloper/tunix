@@ -33,7 +33,7 @@ func TestMenuAndTLS(t *testing.T) {
 		"journalctl": `printf 'journal for %s\n' "$*"`,
 	})
 	var stdout, stderr bytes.Buffer
-	app := New("test-build", strings.NewReader("2\neast\n2\n9443\ntunnel.example.com\n1\n1\n1\n2\n5\n6\n1\n3\n9\n2\n5\n"), &stdout, &stderr)
+	app := New("test-build", strings.NewReader("2\neast\n2\n9443\ntunnel.example.com\n1\n1\n1\n2\n5\n6\n1\n3\n9\n2\n6\n"), &stdout, &stderr)
 	app.store.Root = t.TempDir()
 	app.store.UnitDir = t.TempDir()
 	if err := app.Run(t.Context(), nil); err != nil {
@@ -200,7 +200,7 @@ func TestMenuRandomNameAndJoin(t *testing.T) {
 		t.Skip("no usable network address")
 	}
 	var stdout, stderr bytes.Buffer
-	create := New("test-build", strings.NewReader("2\n\n1\n\n\n5\n"), &stdout, &stderr)
+	create := New("test-build", strings.NewReader("2\n\n1\n\n\n6\n"), &stdout, &stderr)
 	create.store.Root = t.TempDir()
 	create.store.UnitDir = t.TempDir()
 	if err := create.Run(t.Context(), nil); err != nil {
@@ -226,7 +226,7 @@ func TestMenuRandomNameAndJoin(t *testing.T) {
 		t.Fatal(err)
 	}
 	stdout.Reset()
-	client := New("test-build", strings.NewReader("3\n"+link+"\n5\n"), &stdout, &stderr)
+	client := New("test-build", strings.NewReader("3\n"+link+"\n6\n"), &stdout, &stderr)
 	client.store.Root = t.TempDir()
 	client.store.UnitDir = t.TempDir()
 	if err := client.Run(t.Context(), nil); err != nil {
@@ -244,7 +244,7 @@ func TestMenuRandomNameAndJoin(t *testing.T) {
 func TestMenuToggleAndDeleteConfirmation(t *testing.T) {
 	commands(t, map[string]string{"systemctl": `if [ "$1" = show ]; then printf '%s\n' active; fi; printf '%s\n' "$*" >&2`})
 	var out, stderr bytes.Buffer
-	input := strings.NewReader("1\n1\n3\n8\n\n8\ny\n5\n")
+	input := strings.NewReader("1\n1\n3\n8\n\n8\ny\n6\n")
 	app := New("dev", input, &out, &stderr)
 	app.store.Root = t.TempDir()
 	app.store.UnitDir = t.TempDir()
@@ -303,5 +303,50 @@ func TestEditRestartsOnlyAfterValidChange(t *testing.T) {
 				t.Fatalf("unexpected restart state: %s", logs.String())
 			}
 		})
+	}
+}
+
+func TestServiceMenuActsOnBothRolesAndAllTunnels(t *testing.T) {
+	commands(t, map[string]string{"systemctl": `printf '%s\n' "$*" >&2`})
+	var output, stderr bytes.Buffer
+	app := New("test", strings.NewReader("4\n3\n2\n1\n4\n6\n"), &output, &stderr)
+	app.store.Root = t.TempDir()
+	app.store.UnitDir = t.TempDir()
+	t1, err := app.store.Create("east", "tcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.store.Create("west", "tcpmux"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(t1.ClientConfig, []byte("fixture: true\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Run(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, unit := range []string{"tunix-east.service", "tunix-client.east.service", "tunix-west.service"} {
+		for _, verb := range []string{"--no-pager stop ", "--no-block start ", "kill --kill-who=main --signal=USR1 "} {
+			if !strings.Contains(stderr.String(), verb+unit) {
+				t.Errorf("missing %s%s", verb, unit)
+			}
+		}
+	}
+	for _, verb := range []string{"start", "stop", "restart"} {
+		if !strings.Contains(output.String(), verb+" accepted for 3 of 3 tunnel services.") {
+			t.Errorf("missing %s result", verb)
+		}
+	}
+}
+
+func TestTerminalMenuUsesColorsAndSelectionBackground(t *testing.T) {
+	var out bytes.Buffer
+	app := New("v-test", strings.NewReader(""), &out, io.Discard)
+	s := screen{app: app}
+	s.drawMenu("Main menu", []string{"Manage Tunnels", "Service"}, 1)
+	for _, want := range []string{"██████", "v-test", "\x1b[96m1) Manage Tunnels", "\x1b[1;30;106m › 2) Service"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("missing rendered element %q", want)
+		}
 	}
 }

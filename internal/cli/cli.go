@@ -12,7 +12,7 @@ import (
 	"github.com/LordDeveloper/tunix/internal/tunnel"
 )
 
-var usage = errors.New("usage: tunix run NAME | tunix run -c server.yaml | tunix join '<link>' | tunix create NAME [tcp|tcpmux] | tunix list | tunix start|stop|status|logs NAME | tunix restart NAME [server|client] | tunix link NAME [HOST:PORT] | tunix tls generate NAME [--rotate] | tunix update | tunix version")
+var usage = errors.New("usage: tunix run NAME | tunix run -c server.yaml | tunix join '<link>' | tunix create NAME [tcp|tcpmux] | tunix list | tunix service start|stop|restart | tunix start|stop|status|logs NAME | tunix restart NAME [server|client] | tunix link NAME [HOST:PORT] | tunix tls generate NAME [--rotate] | tunix update | tunix version")
 
 type App struct {
 	version     string
@@ -101,6 +101,11 @@ func (a *App) Run(ctx context.Context, args []string) error {
 			transport = args[2]
 		}
 		return a.create(ctx, args[1], transport, "", "")
+	case "service":
+		if len(args) != 2 {
+			return usage
+		}
+		return a.allServices(ctx, args[1])
 	case "list":
 		if len(args) != 1 {
 			return usage

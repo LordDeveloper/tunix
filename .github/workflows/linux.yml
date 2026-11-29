@@ -29,7 +29,7 @@ jobs:
           fi
           bin="$PWD/dist/tunix-linux-amd64"
           cleanup() {
-            sudo systemctl stop tunix-client.actions-smoke.service tunix-actions-smoke.service || true
+            sudo systemctl stop tunix-client.actions-smoke.service tunix-actions-smoke.service tunix-actions-extra.service || true
           }
           trap cleanup EXIT
           sudo "$bin" create actions-smoke tcpmux > /dev/null
@@ -112,6 +112,22 @@ jobs:
           done
           [[ "$(pid "$client")" == "$old_client" ]]
           [[ "$(client_rtts)" -gt "$before" ]]
+          sudo "$bin" create actions-extra tcp > /dev/null
+          extra=tunix-actions-extra.service
+          sudo "$bin" service stop
+          for unit in "$server" "$client" "$extra"; do
+            if sudo systemctl is-active --quiet "$unit"; then exit 1; fi
+          done
+          sudo "$bin" service start
+          for ((attempt = 0; attempt < 60; attempt++)); do
+            if sudo systemctl is-active --quiet "$server" &&
+               sudo systemctl is-active --quiet "$client" &&
+               sudo systemctl is-active --quiet "$extra"; then break; fi
+            sleep 0.2
+          done
+          for unit in "$server" "$client" "$extra"; do
+            sudo systemctl is-active --quiet "$unit"
+          done
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: tunix-linux

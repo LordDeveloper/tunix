@@ -33,7 +33,7 @@ func (a *App) menu(ctx context.Context) error {
 		s.terminal = in
 	}
 	for ctx.Err() == nil {
-		choice, err := s.choose(ctx, "Main menu", []string{"Manage Tunnels", "Create Tunnel", "Join tunnel", "Update", "Exit"})
+		choice, err := s.choose(ctx, "Main menu", []string{"Manage Tunnels", "Create Tunnel", "Join tunnel", "Service", "Update", "Exit"})
 		if errors.Is(err, io.EOF) || errors.Is(err, context.Canceled) {
 			return nil
 		}
@@ -96,6 +96,14 @@ func (a *App) menu(ctx context.Context) error {
 			}
 			s.result(ctx, err)
 		case 3:
+			err = s.serviceMenu(ctx)
+			if errors.Is(err, io.EOF) || errors.Is(err, context.Canceled) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+		case 4:
 			err = a.Run(ctx, []string{"update"})
 			s.result(ctx, err)
 			if err == nil {
@@ -342,15 +350,7 @@ func (s screen) choose(ctx context.Context, title string, choices []string) (int
 	defer term.Restore(int(s.terminal.Fd()), old)
 	index := 0
 	for {
-		fmt.Fprintf(s.app.out, "\x1b[2J\x1b[H\x1b[1;36m╭─ T U N I X ─╮\x1b[0m\r\nVersion %s\r\n\r\n%s\r\n\r\n", s.app.version, title)
-		for i, item := range choices {
-			if i == index {
-				fmt.Fprintf(s.app.out, "\x1b[30;46m › %s \x1b[0m\r\n", item)
-			} else {
-				fmt.Fprintf(s.app.out, "   %s\r\n", item)
-			}
-		}
-		fmt.Fprint(s.app.out, "\r\n↑/↓  Move   Enter  Select   q  Back/Exit\r\n")
+		s.drawMenu(title, choices, index)
 		if err := s.awaitInput(ctx); err != nil {
 			return -1, err
 		}
