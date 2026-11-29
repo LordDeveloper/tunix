@@ -117,7 +117,11 @@ func (v *logViewer) format(line string) string {
 	if level == "WARN" || level == "ERROR" {
 		sep = "\n"
 	}
-	if len(details) > 0 {
+	continuation := "\n│                         "
+	if message == "tunnel counters" {
+		message = formatCounters(details)
+		continuation = "\n│   "
+	} else if len(details) > 0 {
 		message += sep + strings.Join(details, sep)
 	}
 	message = strings.Map(func(r rune) rune {
@@ -134,5 +138,5 @@ func (v *logViewer) format(line string) string {
 		}
 		stamp = "\x1b[90m" + stamp + "\x1b[0m"
 	}
-	return "▶ " + stamp + " " + label + " " + strings.ReplaceAll(message, "\n", "\n│                         ") + "\n"
+	return "▶ " + stamp + " " + label + " " + strings.ReplaceAll(message, "\n", continuation) + "\n"
 }
