@@ -64,7 +64,7 @@ func TestConfig(t *testing.T) {
 	}
 	raw := "listen: 0.0.0.0:4443\nadvertise: example.com:443\ntransport: tcpmux\ncarrier:\n  type: wss\nforwarders: [tcp://500, udp://500]\n"
 	cfg, err := parseConfig(strings.NewReader(raw))
-	if err != nil || cfg.Carrier.Path != "/tunix" || cfg.UDPIdle != time.Minute {
+	if err != nil || cfg.Carrier.Path != "/tunix" || cfg.UDPIdle != 3*time.Minute {
 		t.Fatalf("unexpected config: %+v, %v", cfg, err)
 	}
 	for _, bad := range []string{raw + "bogus: true\n", raw + "---\nfoo: bar\n", strings.Replace(raw, "example.com", "0.0.0.0", 1), strings.Replace(raw, "udp://500", "tcp://0500", 1), strings.Replace(raw, "  type: wss", "  type: wss\n  unknown: 1", 1), strings.Replace(raw, "tcpmux", "quic", 1), strings.Replace(raw, "type: wss", "type: https", 1)} {
@@ -690,5 +690,30 @@ func TestBusyForwardersRecoverWithoutRestart(t *testing.T) {
 	})
 	if srv.active() != original {
 		t.Fatal("forwarders did not recover on the original session")
+	}
+}
+
+// A wildcard listener must reply from the address originally contacted by each peer.
+func TestWildcardUDPReplySource(t *testing.T) {
+	target := udpBackend(t, 'U')
+	public := freePort(t)
+	srv := startFixture(t, fixture(t, "tcpmux", "tls", "udp://"+public+"="+target))
+	startClient(t, srv)
+	for _, host := range []string{"127.0.0.1", "127.0.0.2"} {
+		conn, err := net.Dial("udp4", net.JoinHostPort(host, public))
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.SetDeadline(time.Now().Add(2 * time.Second))
+		if _, err := conn.Write([]byte("NAT-T")); err != nil {
+			conn.Close()
+			t.Fatal(err)
+		}
+		var reply [16]byte
+		n, err := conn.Read(reply[:])
+		conn.Close()
+		if err != nil || string(reply[:n]) != "UNAT-T" {
+			t.Fatalf("destination %s: reply %q, %v", host, reply[:n], err)
+		}
 	}
 }

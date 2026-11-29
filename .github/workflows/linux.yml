@@ -40,6 +40,7 @@ jobs:
           client=tunix-client.actions-smoke.service
           sudo systemctl is-active --quiet "$server"
           sudo "$bin" stop actions-smoke
+          sudo sed -i 's|^forwarders: \[\]$|forwarders: ["udp://127.0.0.1:15999=127.0.0.1:4500"]|' /etc/tunix/tunnels/actions-smoke/server.yaml
           timeout 5s sudo "$bin" join "$link" > join.out
           grep -Fx 'Client joined to actions-smoke tunnel' join.out
           sudo "$bin" start actions-smoke
@@ -73,6 +74,12 @@ jobs:
           }
           wait_rtt "$server" "$(pid "$server")"
           wait_rtt "$client" "$(pid "$client")"
+          log_status=0
+          timeout --signal=INT 2s sudo "$bin" logs actions-smoke > server-process.log || log_status=$?
+          [[ "$log_status" == 124 ]]
+          grep -F 'tunnel connected' server-process.log
+          if grep -F 'Starting tunix-actions-smoke.service' server-process.log; then exit 1; fi
+          sudo journalctl --no-pager -u "$client" -o cat | grep -F 'listen=127.0.0.1:15999 target=127.0.0.1:4500 listening=true'
           for role in server client; do
             old_server="$(pid "$server")"
             old_client="$(pid "$client")"

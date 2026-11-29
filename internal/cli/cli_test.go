@@ -28,9 +28,9 @@ func commands(t *testing.T, tools map[string]string) {
 }
 func TestMenuAndTLS(t *testing.T) {
 	commands(t, map[string]string{
-		"systemctl":  "exit 0",
+		"systemctl":  `if [ "$1" = show ]; then printf 'MainPID=1000\nInvocationID=0123456789abcdef\n'; fi`,
 		"nano":       `printf 'nano opened %s\n' "$2"`,
-		"journalctl": `printf 'journal for %s\n' "$6"`,
+		"journalctl": `printf 'journal for %s\n' "$*"`,
 	})
 	var stdout, stderr bytes.Buffer
 	app := New("test-build", strings.NewReader("2\neast\n2\n9443\ntunnel.example.com\n1\n1\n1\n2\n5\n6\n1\n3\n9\n2\n5\n"), &stdout, &stderr)
@@ -39,7 +39,7 @@ func TestMenuAndTLS(t *testing.T) {
 	if err := app.Run(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"TUNIX test-build", "Manage Tunnels", "Create Tunnel", "Join tunnel", "Update", "Tunnel east created.", "Join link: tunix://", "Get join link", "TLS Certificates", "SHA-256:", "nano opened", "journal for", "tunnels/east/server.yaml"} {
+	for _, want := range []string{"TUNIX test-build", "Manage Tunnels", "Create Tunnel", "Join tunnel", "Update", "Tunnel east created.", "Join link: tunix://", "Get join link", "TLS Certificates", "SHA-256:", "nano opened", "journal for", "--lines=25", "--follow", "_PID=1000", "tunnels/east/server.yaml"} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Errorf("missing %q in %s", want, stdout.String())
 		}

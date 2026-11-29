@@ -138,7 +138,7 @@ func clientSessionReady(parent context.Context, j Join, stats *diagnostics, rest
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	dialer := newCarrierDialer(j)
-	c, ack, err := dialer.connect(ctx, 10*time.Second, Packet{Kind: "control", Manage: true})
+	c, ack, err := dialer.connect(ctx, 10*time.Second, Packet{Kind: "control", Manage: true, ForwarderReports: true})
 	if err != nil {
 		return false, err
 	}
@@ -247,7 +247,7 @@ func clientSessionReady(parent context.Context, j Join, stats *diagnostics, rest
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				stats.report(j.Transport, "client", 0, len(udp.lane.queue), len(udp.jobs))
+				stats.report(j.Transport, "client", 0, len(udp.lane.queue), udp.queued())
 			}
 		}
 	})
@@ -264,6 +264,12 @@ func clientSessionReady(parent context.Context, j Join, stats *diagnostics, rest
 			continue
 		}
 		switch p.Kind {
+		case "forwarder_status":
+			if !ack.ForwarderReports {
+				return true, errors.New("unexpected forwarder status")
+			}
+			slog.Info("remote forwarder", "role", "client", "name", j.Name, "network", p.Rule.Network,
+				"listen", net.JoinHostPort(p.Rule.BindIP, p.Rule.Port), "target", p.Rule.Target, "listening", p.Listening, "proxy_v2", p.Rule.Proxy)
 		case "rtt":
 			slog.Info("tunnel connected", "role", "client", "name", j.Name, "rtt_us", p.RTTMicros)
 		case "ping":

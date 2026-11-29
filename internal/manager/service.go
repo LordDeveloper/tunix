@@ -228,7 +228,7 @@ func (t Tunnel) Service(ctx context.Context, role, action string, stdout, stderr
 		return command(ctx, stdout, stderr, "systemctl", "--no-block", "restart", unit)
 	}
 	if action == "logs" {
-		return command(ctx, stdout, stderr, "journalctl", "--no-pager", "-n", "100", "-u", unit)
+		return t.followLogs(ctx, role, stdout, stderr)
 	}
 	switch action {
 	case "start", "stop", "status":

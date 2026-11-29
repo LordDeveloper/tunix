@@ -61,7 +61,7 @@ func loadConfig(path string) (Settings, error) {
 }
 
 func parseConfig(r io.Reader) (Settings, error) {
-	c := Settings{Handshake: 10 * time.Second, Pair: 10 * time.Second, Dial: 5 * time.Second, Write: 15 * time.Second, Keepalive: 10 * time.Second, UDPIdle: 60 * time.Second, MaxFlows: 1024, MaxUDP: 1024}
+	c := Settings{Handshake: 10 * time.Second, Pair: 10 * time.Second, Dial: 5 * time.Second, Write: 15 * time.Second, Keepalive: 10 * time.Second, UDPIdle: 180 * time.Second, MaxFlows: 1024, MaxUDP: 1024}
 	c.Carrier.Certificate = "auto"
 	d := yaml.NewDecoder(r)
 	d.KnownFields(true)

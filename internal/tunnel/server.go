@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -23,17 +24,18 @@ type pending struct {
 	wire  net.Conn
 }
 type serverSession struct {
-	ctx     context.Context
-	cancel  context.CancelFunc
-	id      string
-	online  atomic.Bool
-	slots   chan struct{}
-	control chan Packet
-	mu      sync.Mutex
-	data    net.Conn
-	mux     *yamux.Session
-	pending map[string]*pending
-	udp     *udpServer
+	ctx              context.Context
+	cancel           context.CancelFunc
+	id               string
+	online           atomic.Bool
+	slots            chan struct{}
+	control          chan Packet
+	forwarderChanged chan struct{}
+	mu               sync.Mutex
+	data             net.Conn
+	mux              *yamux.Session
+	pending          map[string]*pending
+	udp              *udpServer
 }
 type server struct {
 	restart   *restartState
@@ -42,6 +44,7 @@ type server struct {
 	tls       *tls.Config
 	carrier   net.Listener
 	bound     []forwarder
+	listening map[Rule]bool
 	mu        sync.Mutex
 	session   *serverSession
 	workers   sync.WaitGroup
@@ -53,7 +56,7 @@ type server struct {
 type forwarder struct {
 	rule Rule
 	tcp  net.Listener
-	udp  *net.UDPConn
+	udp  *publicUDP
 }
 
 func (f forwarder) close() {
@@ -70,7 +73,7 @@ func bindServer(c Settings) (*server, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &server{cfg: c, join: j, tls: cfg, handshake: make(chan struct{}, min(8192, c.MaxFlows+32))}
+	s := &server{listening: make(map[Rule]bool), cfg: c, join: j, tls: cfg, handshake: make(chan struct{}, min(8192, c.MaxFlows+32))}
 	host, _, _ := net.SplitHostPort(c.Listen)
 	raw, err := net.Listen(listenNetwork("tcp", host), c.Listen)
 	if err != nil {
@@ -83,6 +86,7 @@ func bindServer(c Settings) (*server, error) {
 			f.logBindFailure(err, time.Second)
 		} else {
 			f.logReady()
+			s.listening[r] = true
 		}
 		s.bound = append(s.bound, f)
 	}
@@ -99,8 +103,18 @@ func bindForwarder(r Rule) (forwarder, error) {
 		return f, err
 	}
 	endpoint, err := net.ResolveUDPAddr(network, addr)
-	if err == nil {
-		f.udp, err = net.ListenUDP(network, endpoint)
+	if err != nil {
+		return f, err
+	}
+	socket, err := net.ListenUDP(network, endpoint)
+	if err != nil {
+		return f, err
+	}
+	ip, _ := netip.ParseAddr(r.BindIP)
+	f.udp, err = newPublicUDP(socket, network, ip.IsUnspecified())
+	if err != nil {
+		socket.Close()
+		f.udp = nil
 	}
 	return f, err
 }
@@ -131,6 +145,7 @@ func (s *server) serveForwarder(f forwarder) {
 			if s.ctx.Err() != nil {
 				return
 			}
+			s.setForwarderListening(f.rule, false)
 			f = forwarder{rule: f.rule}
 			delay = time.Second
 		}
@@ -148,6 +163,7 @@ func (s *server) serveForwarder(f forwarder) {
 		f, err = bindForwarder(f.rule)
 		if err == nil {
 			f.logReady()
+			s.setForwarderListening(f.rule, true)
 			continue
 		}
 		delay = min(delay*2, 30*time.Second)
@@ -325,7 +341,7 @@ func (s *server) handle(c net.Conn) {
 	switch p.Kind {
 	case "control":
 		release()
-		s.control(c, p.Manage)
+		s.control(c, p.Manage, p.ForwarderReports)
 	case "data":
 		s.mu.Lock()
 		session := s.session
@@ -355,9 +371,13 @@ func (s *server) handle(c net.Conn) {
 	}
 }
 
-func (s *server) control(c net.Conn, manage bool) {
+func (s *server) control(c net.Conn, manage, reports bool) {
 	ctx, cancel := context.WithCancel(s.ctx)
 	session := &serverSession{ctx: ctx, cancel: cancel, id: randomID(), slots: make(chan struct{}, s.cfg.MaxFlows), control: make(chan Packet, min(s.cfg.MaxFlows, 128)), pending: make(map[string]*pending)}
+	if reports {
+		session.forwarderChanged = make(chan struct{}, 1)
+		session.forwarderChanged <- struct{}{}
+	}
 	s.mu.Lock()
 	if s.session != nil {
 		occupied := s.session.online.Load() && s.session.ctx.Err() == nil
@@ -389,7 +409,7 @@ func (s *server) control(c net.Conn, manage bool) {
 		s.mu.Unlock()
 		slog.Info("client session disconnected", "transport", s.cfg.Transport, "carrier", s.cfg.Carrier.Type)
 	}()
-	if sendPacket(c, Packet{Kind: "ok", Session: session.id, Limits: s.cfg.limits(), Manage: manage}) != nil {
+	if sendPacket(c, Packet{Kind: "ok", Session: session.id, Limits: s.cfg.limits(), Manage: manage, ForwarderReports: reports}) != nil {
 		return
 	}
 	for _, r := range s.cfg.Rules {
@@ -477,6 +497,7 @@ func (s *server) control(c net.Conn, manage bool) {
 		}
 	}()
 	defer func() { c.Close(); <-readerDone }()
+	reported := make(map[Rule]bool)
 	tick := time.NewTicker(s.cfg.Keepalive)
 	defer tick.Stop()
 	for {
@@ -487,11 +508,48 @@ func (s *server) control(c net.Conn, manage bool) {
 		case <-tick.C:
 			p = Packet{Kind: "ping"}
 		case p = <-session.control:
+		case <-session.forwarderChanged:
+			if !s.reportForwarders(reported, send) {
+				return
+			}
+			continue
 		}
 		if send(p) != nil {
 			return
 		}
 	}
+}
+
+func (s *server) setForwarderListening(rule Rule, listening bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.listening[rule] = listening
+	if s.session != nil && s.session.forwarderChanged != nil {
+		select {
+		case s.session.forwarderChanged <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (s *server) reportForwarders(reported map[Rule]bool, send func(Packet) error) bool {
+	s.mu.Lock()
+	snapshot := make(map[Rule]bool, len(s.listening))
+	for rule, listening := range s.listening {
+		snapshot[rule] = listening
+	}
+	s.mu.Unlock()
+	for _, rule := range s.cfg.Rules {
+		listening := snapshot[rule]
+		if previous, ok := reported[rule]; ok && previous == listening {
+			continue
+		}
+		if err := send(Packet{Kind: "forwarder_status", Rule: rule, Listening: listening}); err != nil {
+			return false
+		}
+		reported[rule] = listening
+	}
+	return true
 }
 
 func (s *server) acceptTCP(f forwarder) {
@@ -624,7 +682,7 @@ func (s *server) acceptUDP(f forwarder) {
 	b := make([]byte, maxDatagram+1)
 	number := f.rule.udpID()
 	for {
-		n, src, err := f.udp.ReadFromUDPAddrPort(b)
+		n, src, dest, err := f.udp.read(b)
 		if err != nil {
 			return
 		}
@@ -637,7 +695,7 @@ func (s *server) acceptUDP(f forwarder) {
 			s.stats.offline.Add(1)
 			continue
 		}
-		session.udp.send(f.udp, number, src, b[:n])
+		session.udp.send(f.udp, number, src, dest, b[:n])
 	}
 }
 
