@@ -219,8 +219,8 @@ func relay(ctx context.Context, local *net.TCPConn, wire net.Conn, timeout, half
 		b := *buf
 		payload := b[2:]
 		if transport == "tcpmux" {
-			// Keep each multiplexed write, including its header, within 32 KiB.
-			payload = b[2:chunk]
+			// Bound each turn on the shared mux writer so small flows can interleave.
+			payload = b[2 : 16<<10]
 		}
 		for {
 			n, err := local.Read(payload)
