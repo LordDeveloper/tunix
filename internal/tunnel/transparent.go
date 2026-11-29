@@ -80,7 +80,7 @@ func captureUDP(local netip.AddrPort, replies bool, consume func(netip.AddrPort,
 	}
 	hook, ip, port := "input", "daddr", "dport"
 	if replies {
-		hook, ip, port = "output", "saddr", "sport"
+		hook, ip, port = "postrouting", "saddr", "sport"
 	}
 	digest := sha256.Sum256([]byte(hook + "/" + local.String()))
 	number := binary.BigEndian.Uint16(digest[:2])
@@ -92,6 +92,15 @@ func captureUDP(local netip.AddrPort, replies bool, consume func(netip.AddrPort,
 	if err != nil {
 		q.Close()
 		return nil, err
+	}
+	if replies {
+		// Never send an injected client packet out onto a physical network,
+		// even if the configured local address is later removed.
+		if err = unix.SetsockoptString(fd, unix.SOL_SOCKET, unix.SO_BINDTODEVICE, "lo"); err != nil {
+			q.Close()
+			unix.Close(fd)
+			return nil, err
+		}
 	}
 	c := &packetCapture{local: local, table: fmt.Sprintf("tunix_udp_%x", digest[:8]), queue: q, fd: fd, done: make(chan struct{})}
 	err = q.Register(context.Background(), func(a nf.Attribute) int {

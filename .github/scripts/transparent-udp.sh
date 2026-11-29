@@ -13,14 +13,14 @@ cleanup() {
 trap cleanup EXIT
 for ns in ta tb tu; do ip netns add "$ns"; ip -n "$ns" link set lo up; done
 link() {
- ip -n "$1" link add "$2" type veth peer name "$4" netns "$3"
+ ip -n "$1" link add name "$2" type veth peer name "$4" netns "$3"
  ip -n "$1" addr add "$5/24" dev "$2"
  ip -n "$3" addr add "$6/24" dev "$4"
- ip -n "$1" link set "$2" up
- ip -n "$3" link set "$4" up
+ ip -n "$1" link set dev "$2" up
+ ip -n "$3" link set dev "$4" up
 }
 link ta public tu user 192.0.2.1 192.0.2.2
-link ta carrier tb backend 198.51.100.1 198.51.100.2
+link ta tunab tb tunba 198.51.100.1 198.51.100.2
 ip -n tb route add default via 198.51.100.1
 cat > server.yaml <<'YAML'
 listen: 198.51.100.1:8443
@@ -44,7 +44,7 @@ for port in [500,4500]:
  s.bind(('198.51.100.2',port))
  sel.register(s,selectors.EVENT_READ)
 open("backend.ready","w").close()
-for _ in range(4):
+for _ in range(6):
  key,_=sel.select(10)[0]
  data,peer=key.fileobj.recvfrom(65535)
  key.fileobj.sendto(f"{peer[0]}:{peer[1]} ".encode()+data,peer)
@@ -54,7 +54,7 @@ for i in {1..40}; do test -f backend.ready && break; sleep .1; done
 if ! ip netns exec tu python3 - <<'PY'
 import socket
 sockets=[]
-for src in [10001,10002]:
+for src in [10001,10002,10003]:
  s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
  s.settimeout(4)
  s.bind(('192.0.2.2',src))

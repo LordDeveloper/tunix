@@ -198,6 +198,16 @@ UDP reply routing uses the forwarder and the original sender address and port. T
 
 #### L2TP/IPsec and multiple devices
 
+For a local IPsec service on host B that needs to see the source address and UDP port observed at host A, select transparent IPv4 UDP per rule. Replace both example addresses with addresses already assigned to the respective hosts. Host B's IPsec daemon must accept UDP at the chosen address.
+
+```yaml
+forwarders:
+  - "udp://192.0.2.10:500=198.51.100.20:500?transparent=1"
+  - "udp://192.0.2.10:4500=198.51.100.20:4500?transparent=1"
+```
+
+Upgrade both peers. Both services need Linux NFQUEUE, the `nft` executable, CAP_NET_ADMIN and CAP_NET_RAW (the default root systemd units have these capabilities). Allow the selected UDP ports in the host firewalls. Tunix manages a dedicated nftables table per endpoint. At A it captures incoming datagrams without binding those ports. At B it injects the payload with the original peer tuple and captures replies to active peers. The reply travels over the authenticated tunnel and leaves A with its public source address and port. The rule requires explicit, locally assigned unicast IPv4 addresses, including when A receives upstream DNAT. Each backend endpoint is dedicated to one transparent rule. Use NAT-T for encapsulated ESP on UDP 4500. PPP address allocation remains on B.
+
 For an IPsec backend that supports NAT Traversal (NAT-T) and multiple peers behind the same translated address, forward IKE and NAT-T to the same backend. The example assumes the backend listens on the client machine's IPv4 loopback. Substitute the actual backend address if needed.
 
 ```yaml
