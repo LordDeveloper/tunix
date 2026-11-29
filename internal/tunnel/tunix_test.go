@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
@@ -715,5 +716,75 @@ func TestWildcardUDPReplySource(t *testing.T) {
 		if err != nil || string(reply[:n]) != "UNAT-T" {
 			t.Fatalf("destination %s: reply %q, %v", host, reply[:n], err)
 		}
+	}
+}
+
+func TestProxyForwarderReportsBackendFailureAndRecovers(t *testing.T) {
+	for _, mode := range []string{"tcp", "tcpmux"} {
+		t.Run(mode, func(t *testing.T) {
+			dest := freePort(t)
+			public := freePort(t)
+			target := net.JoinHostPort("127.0.0.1", dest)
+			var output bytes.Buffer
+			// Buffer access is serialized by slog's handler. Inspect it after stopping both sides.
+			previous := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&output, nil)))
+			t.Cleanup(func() { slog.SetDefault(previous) })
+			cfg := fixture(t, mode, "wss", "tcp://"+public+"="+target+"?pp=1")
+			srv := startFixture(t, cfg)
+			cancel, done := startClient(t, srv)
+			if reply, _, _ := request(public, []byte("before")); len(reply) != 0 {
+				t.Fatalf("unexpected backend response: %q", reply)
+			}
+			eventually(t, func() bool { return srv.stats.pairFailures.Load() != 0 })
+			backend, err := net.Listen("tcp4", target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer backend.Close()
+			go func() {
+				c, err := backend.Accept()
+				if err != nil {
+					return
+				}
+				defer c.Close()
+				c.SetDeadline(time.Now().Add(3 * time.Second))
+				b, err := io.ReadAll(c)
+				if err == nil && len(b) >= 28 && bytes.Equal(b[:12], []byte{13, 10, 13, 10, 0, 13, 10, 'Q', 'U', 'I', 'T', 10}) {
+					c.Write(b[28:])
+				}
+			}()
+			if reply, _, err := request(public, []byte("after")); err != nil || string(reply) != "after" {
+				t.Fatalf("backend recovery: %q %v", reply, err)
+			}
+			cancel()
+			waitDone(t, func() { <-done })
+			waitDone(t, srv.stop)
+			for _, label := range []string{"stage=backend_dial", "stage=backend_rejected", "target=" + target, "proxy_v2=true"} {
+				if !strings.Contains(output.String(), label) {
+					t.Errorf("missing diagnostic %s", label)
+				}
+			}
+		})
+	}
+}
+
+func TestWSSDataCarrierStaysConnectedWhileIdle(t *testing.T) {
+	for _, mode := range []string{"tcp", "tcpmux"} {
+		t.Run(mode, func(t *testing.T) {
+			port := freePort(t)
+			cfg := fixture(t, mode, "wss", "tcp://"+port)
+			srv := startFixture(t, cfg)
+			_, done := startClient(t, srv)
+			session := srv.active()
+			select {
+			case <-done:
+				t.Fatal("idle session disconnected")
+			case <-time.After(2200 * time.Millisecond):
+			}
+			if srv.active() != session {
+				t.Fatal("idle data carrier replaced the session")
+			}
+		})
 	}
 }

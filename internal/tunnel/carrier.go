@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net"
 	"sync"
+	"time"
 
 	"github.com/coder/websocket"
 )
@@ -33,6 +34,7 @@ func traceTCP(c net.Conn, transport, carrier, direction string) func() {
 type closingConn struct {
 	net.Conn
 	beforeClose func()
+	ping        func(context.Context) error
 	once        sync.Once
 }
 
@@ -48,12 +50,35 @@ func (c *closingConn) Close() error {
 func websocketConn(ws *websocket.Conn, trace func()) net.Conn {
 	wire := websocket.NetConn(context.Background(), ws, websocket.MessageBinary)
 	ws.SetReadLimit(maxDatagram + udpHeader)
-	return &closingConn{Conn: wire, beforeClose: func() {
+	return &closingConn{Conn: wire, ping: ws.Ping, beforeClose: func() {
 		if trace != nil {
 			trace()
 		}
 		ws.CloseNow()
 	}}
+}
+
+// Keep the shared WSS data carrier active even when there are no forwarded packets.
+func (c *closingConn) keepalive(ctx context.Context, interval time.Duration, name string) {
+	tick := time.NewTicker(max(time.Second, interval))
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			probe, cancel := context.WithTimeout(ctx, max(time.Second, interval))
+			err := c.ping(probe)
+			cancel()
+			if err != nil {
+				if ctx.Err() == nil {
+					slog.Warn("WSS data carrier keepalive failed", "role", "server", "name", name, "error", err)
+					c.Close()
+				}
+				return
+			}
+		}
+	}
 }
 
 type carrierListener struct {

@@ -252,3 +252,20 @@ TUNIX_LOAD=1 go test -count=1 -run '^TestLoad$' -v -timeout 120s ./internal/tunn
 ```
 
 The test compares unencrypted direct TCP forwarding with both tunix transports over pinned TLS. Each of three trials per mode runs four simultaneous bulk upload streams and 16 workers that repeatedly open a TCP connection, send 64 bytes, half-close, and validate the reply. It measures bytes reaching the bulk backends during a three-second window and nearest-rank request latency percentiles. Each trial then sends 1,000 numbered UDP probes at roughly 1,000/s and counts unique replies separately. The baseline UDP probes contact the UDP backend directly. See [LOAD-RESULTS.md](LOAD-RESULTS.md) for the measured results and limitations.
+
+
+### Diagnose EOF on forwarded TCP ports
+
+Warnings from either tunnel process include the forwarding addresses and a stage, such as
+`client_offline`, `backend_dial`, `backend_rejected`, `pair_timeout`, or
+`backend_closed_without_reply`. Repeated warnings for the same rule and stage
+are rate-limited. For `pp=1`, verify that the destination application's exact
+listener accepts the binary PROXY v2 header. A backend may close its connection
+before sending a reply if it cannot parse that header.
+
+Capture the incoming forwarded port on the tunix server and the destination
+port on the tunix client while reproducing the problem. On Linux use
+`tcpdump -ni any 'tcp port PORT'` to include loopback. If using containers or
+network namespaces, run the capture in the namespace that owns the relevant
+interface. The encrypted link between tunix processes uses the carrier port
+rather than either forwarding port.

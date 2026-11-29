@@ -25,6 +25,7 @@ const chunk = 32768
 const maxDatagram = 65507
 
 type Packet struct {
+	FailureStage     string `json:"failure_stage,omitempty"`
 	ForwarderReports bool   `json:"forwarder_reports,omitempty"`
 	Listening        bool   `json:"listening,omitempty"`
 	Manage           bool   `json:"manage,omitempty"`
@@ -154,6 +155,8 @@ func muxConfig(l Limits) *yamux.Config {
 }
 
 type diagnostics struct {
+	warningMu                                                                          sync.Mutex
+	warnings                                                                           map[warningKey]time.Time
 	pairCount, pairNanos, pairFailures, dialCount, dialNanos, dialFailures, slowWrites atomic.Uint64
 	controlHigh, udpSendHigh, udpDialHigh                                              atomic.Uint64
 	offline, capacity, oversize, unavailable, udpTimeout, droppedTCP                   atomic.Uint64
@@ -181,6 +184,9 @@ func (d *diagnostics) dialed(start time.Time, r Rule, transport string, err erro
 	d.dialNanos.Add(uint64(elapsed))
 	if err != nil {
 		d.dialFailures.Add(1)
+		if r.Network == "tcp" {
+			d.tcpFailure("client", "backend_dial", transport, r, err)
+		}
 	}
 	slog.Debug("backend dial", "direction", "client_to_backend", "transport", transport, "rule", r.Port, "network", r.Network, "backend_dial_ms", elapsed.Milliseconds(), "success", err == nil)
 }
@@ -214,6 +220,11 @@ func relay(ctx context.Context, local *net.TCPConn, wire net.Conn, timeout time.
 	defer stop()
 	defer local.Close()
 	defer wire.Close()
+	var outboundBytes, inboundBytes int64
+	role := "server"
+	if outbound == "client_to_server" {
+		role = "client"
+	}
 	done := make(chan error, 1)
 	go func() {
 		buf := buffers.Get().(*[]byte)
@@ -222,6 +233,7 @@ func relay(ctx context.Context, local *net.TCPConn, wire net.Conn, timeout time.
 		for {
 			n, err := local.Read(b[2:])
 			if n > 0 {
+				outboundBytes += int64(n)
 				binary.BigEndian.PutUint16(b, uint16(n))
 				if e := timedWrite(wire, b[:n+2], timeout, d, r, transport, outbound); e != nil {
 					done <- e
@@ -262,26 +274,50 @@ func relay(ctx context.Context, local *net.TCPConn, wire net.Conn, timeout time.
 				receive <- err
 				return
 			}
+			inboundBytes += int64(n)
 			if err := timedWrite(local, b[:n], timeout, d, r, transport, inbound); err != nil {
 				receive <- err
 				return
 			}
 		}
 	}()
+	var outgoing, incoming error
+	var first error
+	var stage string
+	abort := func() {
+		local.Close()
+		wire.SetReadDeadline(time.Now())
+		wire.Close()
+	}
 	select {
-	case err := <-done:
-		if err != nil {
-			local.Close()
-			wire.SetReadDeadline(time.Now())
-			wire.Close()
+	case outgoing = <-done:
+		first, stage = outgoing, "relay_outbound"
+		if outgoing != nil {
+			abort()
 		}
-		<-receive
-	case err := <-receive:
-		if err != nil {
-			local.Close()
-			wire.SetReadDeadline(time.Now())
-			wire.Close()
+		incoming = <-receive
+	case incoming = <-receive:
+		first, stage = incoming, "relay_inbound"
+		if incoming != nil {
+			abort()
 		}
-		<-done
+		outgoing = <-done
+	}
+	if first == nil {
+		if outgoing != nil {
+			first, stage = outgoing, "relay_outbound"
+		} else if incoming != nil {
+			first, stage = incoming, "relay_inbound"
+		}
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	if first != nil {
+		d.tcpFailure(role, stage, transport, r, first)
+		return
+	}
+	if role == "client" && r.Proxy && outboundBytes == 0 && inboundBytes > 0 {
+		d.tcpFailure(role, "backend_closed_without_reply", transport, r, nil)
 	}
 }

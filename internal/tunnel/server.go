@@ -19,9 +19,10 @@ import (
 )
 
 type pending struct {
-	until time.Time
-	ready chan struct{}
-	wire  net.Conn
+	until        time.Time
+	failureStage string
+	ready        chan struct{}
+	wire         net.Conn
 }
 type serverSession struct {
 	ctx              context.Context
@@ -441,6 +442,9 @@ func (s *server) control(c net.Conn, manage, reports bool) {
 			return
 		}
 	}
+	if c, ok := data.(*closingConn); ok && c.ping != nil {
+		s.launch(func() { c.keepalive(ctx, s.cfg.Keepalive, s.cfg.Name) })
+	}
 	session.udp = newUDPServer(s, session, wire)
 	s.launch(session.udp.run)
 	session.online.Store(true)
@@ -474,6 +478,9 @@ func (s *server) control(c net.Conn, manage, reports bool) {
 			c.SetReadDeadline(time.Now().Add(3 * s.cfg.Keepalive))
 			p, err := receivePacket(c)
 			if err != nil {
+				if ctx.Err() == nil {
+					slog.Warn("control connection lost", "role", "server", "name", s.cfg.Name, "error", err)
+				}
 				return
 			}
 			if manage && s.restart.receive(control, p) {
@@ -490,7 +497,7 @@ func (s *server) control(c net.Conn, manage, reports bool) {
 					}
 				}
 			case "failed":
-				s.rejectPair(session, p.ID)
+				s.rejectPair(session, p.ID, p.FailureStage)
 			default:
 				return
 			}
@@ -561,6 +568,7 @@ func (s *server) acceptTCP(f forwarder) {
 		session := s.active()
 		if session == nil {
 			s.stats.droppedTCP.Add(1)
+			s.stats.tcpFailure("server", "client_offline", s.cfg.Transport, f.rule, nil)
 			c.Close()
 			continue
 		}
@@ -569,6 +577,7 @@ func (s *server) acceptTCP(f forwarder) {
 			s.launch(func() { defer func() { <-session.slots }(); s.forwardTCP(session, f.rule, c) })
 		default:
 			s.stats.droppedTCP.Add(1)
+			s.stats.tcpFailure("server", "flow_capacity", s.cfg.Transport, f.rule, nil)
 			c.Close()
 		}
 	}
@@ -587,11 +596,15 @@ func (s *server) attach(session *serverSession, id string, c net.Conn) bool {
 	close(p.ready)
 	return true
 }
-func (s *server) rejectPair(session *serverSession, id string) {
+func (s *server) rejectPair(session *serverSession, id, stage string) {
 	session.mu.Lock()
 	defer session.mu.Unlock()
 	if p := session.pending[id]; p != nil {
 		delete(session.pending, id)
+		if stage != "data_carrier_pair" {
+			stage = "backend_rejected"
+		}
+		p.failureStage = stage
 		close(p.ready)
 	}
 }
@@ -599,6 +612,7 @@ func (s *server) rejectPair(session *serverSession, id string) {
 func (s *server) forwardTCP(session *serverSession, r Rule, local net.Conn) {
 	defer local.Close()
 	start := time.Now()
+	warn := func(stage string, err error) { s.stats.tcpFailure("server", stage, s.cfg.Transport, r, err) }
 	paired := false
 	defer func() {
 		if !paired {
@@ -611,11 +625,13 @@ func (s *server) forwardTCP(session *serverSession, r Rule, local net.Conn) {
 		var err error
 		wire, err = session.mux.Open()
 		if err != nil {
+			warn("mux_open", err)
 			return
 		}
 		defer wire.Close()
 		wire.SetDeadline(until)
-		if sendPacket(wire, Packet{Kind: "flow", Rule: r}) != nil {
+		if err := sendPacket(wire, Packet{Kind: "flow", Rule: r}); err != nil {
+			warn("pair_write", err)
 			return
 		}
 	} else {
@@ -630,6 +646,7 @@ func (s *server) forwardTCP(session *serverSession, r Rule, local net.Conn) {
 			queueHigh(&s.stats.controlHigh, len(session.control))
 		default:
 			s.stats.droppedTCP.Add(1)
+			warn("control_queue_full", nil)
 			return
 		}
 		timer := time.NewTimer(time.Until(until))
@@ -642,9 +659,17 @@ func (s *server) forwardTCP(session *serverSession, r Rule, local net.Conn) {
 		session.mu.Lock()
 		delete(session.pending, id)
 		wire = p.wire
+		failureStage := p.failureStage
 		session.mu.Unlock()
 		if wire == nil {
-			slog.Debug("flow pairing failed", "transport", s.cfg.Transport, "rule", r.Port, "pair_wait_ms", time.Since(start).Milliseconds())
+			switch {
+			case failureStage != "":
+				warn(failureStage, nil)
+			case session.ctx.Err() != nil:
+				warn("session_closed_during_pair", session.ctx.Err())
+			default:
+				warn("pair_timeout", nil)
+			}
 			return
 		}
 		defer wire.Close()
@@ -656,10 +681,16 @@ func (s *server) forwardTCP(session *serverSession, r Rule, local net.Conn) {
 	// A dedicated carrier has already dialed; a mux stream reports its result here.
 	if session.mux != nil {
 		p, err := receivePacket(wire)
-		if err != nil || p.Kind != "ok" {
+		if err != nil {
+			warn("pair_response", err)
 			return
 		}
-	} else if sendPacket(wire, Packet{Kind: "ok"}) != nil {
+		if p.Kind != "ok" {
+			warn("backend_rejected", nil)
+			return
+		}
+	} else if err := sendPacket(wire, Packet{Kind: "ok"}); err != nil {
+		warn("pair_ack", err)
 		return
 	}
 	paired = true
@@ -667,6 +698,7 @@ func (s *server) forwardTCP(session *serverSession, r Rule, local net.Conn) {
 	wire.SetDeadline(time.Time{})
 	if r.Proxy {
 		if err := timedWrite(wire, proxyFrame(local), s.cfg.Write, &s.stats, r, s.cfg.Transport, "server_to_client"); err != nil {
+			warn("proxy_header_write", err)
 			return
 		}
 	}

@@ -293,15 +293,15 @@ func clientSessionReady(parent context.Context, j Join, stats *diagnostics, rest
 }
 
 func (s *clientState) flow(p Packet, wire net.Conn) {
-	fail := func() {
+	fail := func(stage string) {
 		if wire != nil {
 			sendPacket(wire, Packet{Kind: "failed"})
 		} else if s.ctx.Err() == nil {
-			s.notify(Packet{Kind: "failed", ID: p.ID})
+			s.notify(Packet{Kind: "failed", ID: p.ID, FailureStage: stage})
 		}
 	}
 	if p.Rule.Network != "tcp" || endpoint(p.Rule.Target, true) != nil {
-		fail()
+		fail("backend_rejected")
 		return
 	}
 	start := time.Now()
@@ -311,13 +311,17 @@ func (s *clientState) flow(p Packet, wire net.Conn) {
 	local, err := d.DialContext(ctx, "tcp", p.Rule.Target)
 	s.stats.dialed(start, p.Rule, s.join.Transport, err)
 	if err != nil {
-		fail()
+		fail("backend_rejected")
 		return
 	}
 	defer local.Close()
 	if wire == nil {
 		wire, _, err = s.dialer.connect(ctx, s.limits.Pair, Packet{Kind: "data", Session: s.id, ID: p.ID})
 		if err != nil {
+			if s.ctx.Err() == nil {
+				s.stats.tcpFailure("client", "data_carrier_pair", s.join.Transport, p.Rule, err)
+				fail("data_carrier_pair")
+			}
 			return
 		}
 		defer wire.Close()
