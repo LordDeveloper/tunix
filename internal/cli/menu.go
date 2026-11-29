@@ -191,7 +191,12 @@ func (s screen) manageTunnel(ctx context.Context, name string) error {
 	}
 	options = append(options, "Restart", "Delete", "Back")
 	for ctx.Err() == nil {
-		choice, err := s.choose(ctx, "Tunnel "+name+" ("+role+")", options)
+		var details strings.Builder
+		if err := t.Details(ctx, role, &details); err != nil {
+			fmt.Fprintf(&details, "Details unavailable: %v", err)
+		}
+		title := "Tunnel " + name + " (" + role + ")\n" + strings.TrimSpace(details.String())
+		choice, err := s.choose(ctx, title, options)
 		if err != nil {
 			return err
 		}
@@ -212,10 +217,7 @@ func (s screen) manageTunnel(ctx context.Context, name string) error {
 		case "Stop/Start":
 			err = t.Service(ctx, role, "toggle", s.app.out, s.app.errOut)
 		case "Status":
-			err = t.Details(ctx, role, s.app.out)
-			if err == nil {
-				err = t.Service(ctx, role, "status", s.app.out, s.app.errOut)
-			}
+			err = t.Service(ctx, role, "status", s.app.out, s.app.errOut)
 		case "Restart":
 			err = t.Service(ctx, role, strings.ToLower(options[choice]), s.app.out, s.app.errOut)
 		case "Get join link":

@@ -22,7 +22,14 @@ func (s screen) drawMenu(title string, choices []string, index int) {
 	fmt.Fprint(out, "\x1b[0m\r\n\x1b[33m ─────────────────────────────────────────\x1b[0m\r\n")
 	fmt.Fprintf(out, " Version   \x1b[1;92m%s\x1b[0m\r\n", s.app.version)
 	fmt.Fprint(out, "\x1b[33m ─────────────────────────────────────────\x1b[0m\r\n\r\n")
-	fmt.Fprintf(out, " \x1b[1;97m%s\x1b[0m\r\n\r\n", title)
+	heading, details, _ := strings.Cut(title, "\n")
+	fmt.Fprintf(out, " \x1b[1;97m%s\x1b[0m\r\n", heading)
+	for line := range strings.SplitSeq(details, "\n") {
+		if line != "" {
+			fmt.Fprintf(out, " %s\r\n", line)
+		}
+	}
+	fmt.Fprint(out, "\r\n")
 	for i, item := range choices {
 		if i == index {
 			fmt.Fprintf(out, " \x1b[1;30;106m › %d) %s \x1b[0m\r\n", i+1, item)

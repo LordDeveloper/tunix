@@ -39,7 +39,7 @@ func TestMenuAndTLS(t *testing.T) {
 	if err := app.Run(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"TUNIX test-build", "Manage Tunnels", "Create Tunnel", "Join tunnel", "Update", "Tunnel east created.", "Join link: tunix://", "Get join link", "TLS Certificates", "SHA-256:", "nano opened", "journal for", "--lines=25", "--follow", "_PID=1000", "tunnels/east/server.yaml"} {
+	for _, want := range []string{"TUNIX test-build", "Manage Tunnels", "Create Tunnel", "Join tunnel", "Update", "Tunnel east created.", "Join link: tunix://", "Get join link", "TLS Certificates", "SHA-256:", "nano opened", "Tunnel east (server)\nPrivate IPv4: disabled\nTunnel listener: 0.0.0.0:9443 (tcpmux)\nConfigured forwarders:", "journal for", "--lines=25", "--follow", "_PID=1000", "tunnels/east/server.yaml"} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Errorf("missing %q in %s", want, stdout.String())
 		}
