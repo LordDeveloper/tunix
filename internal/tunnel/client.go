@@ -233,8 +233,9 @@ func clientSessionReady(parent context.Context, j Join, stats *diagnostics, rest
 							st.flow(p, stream)
 						}
 					})
-				default:
+				case <-ctx.Done():
 					stream.Close()
+					return
 				}
 			}
 		})

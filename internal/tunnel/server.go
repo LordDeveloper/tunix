@@ -572,14 +572,18 @@ func (s *server) acceptTCP(f forwarder) {
 			c.Close()
 			continue
 		}
+		timer := time.NewTimer(s.cfg.Pair)
 		select {
 		case session.slots <- struct{}{}:
 			s.launch(func() { defer func() { <-session.slots }(); s.forwardTCP(session, f.rule, c) })
-		default:
+		case <-session.ctx.Done():
+			c.Close()
+		case <-timer.C:
 			s.stats.droppedTCP.Add(1)
-			s.stats.tcpFailure("server", "flow_capacity", s.cfg.Transport, f.rule, nil)
+			s.stats.tcpFailure("server", "flow_capacity", s.cfg.Transport, f.rule, fmt.Errorf("all %d flow slots occupied for %s", cap(session.slots), s.cfg.Pair))
 			c.Close()
 		}
+		timer.Stop()
 	}
 }
 
