@@ -9,7 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
-	"net/http"
+
 	"net/netip"
 	"os"
 	"strings"
@@ -65,7 +65,7 @@ func TestConfig(t *testing.T) {
 	}
 	raw := "listen: 0.0.0.0:4443\nadvertise: example.com:443\ntransport: tcpmux\ncarrier:\n  type: wss\nforwarders: [tcp://500, udp://500]\n"
 	cfg, err := parseConfig(strings.NewReader(raw))
-	if err != nil || cfg.Carrier.Path != "/tunix" || cfg.UDPIdle != 3*time.Minute {
+	if err != nil || cfg.Carrier.Type != "tls" || cfg.Carrier.Path != "" || cfg.UDPIdle != 3*time.Minute {
 		t.Fatalf("unexpected config: %+v, %v", cfg, err)
 	}
 	for _, bad := range []string{raw + "bogus: true\n", raw + "---\nfoo: bar\n", strings.Replace(raw, "example.com", "0.0.0.0", 1), strings.Replace(raw, "udp://500", "tcp://0500", 1), strings.Replace(raw, "  type: wss", "  type: wss\n  unknown: 1", 1), strings.Replace(raw, "tcpmux", "quic", 1), strings.Replace(raw, "type: wss", "type: https", 1)} {
@@ -192,19 +192,6 @@ func TestTransportMatrix(t *testing.T) {
 				offline.Close()
 				if err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
 					t.Fatalf("offline TCP: %v", err)
-				}
-				if carrier == "wss" {
-					client := &http.Client{Transport: &http.Transport{TLSClientConfig: srv.join.tlsConfig()}, Timeout: time.Second}
-					resp, err := client.Get("https://" + cfg.Advertise + "/")
-					if err != nil {
-						t.Fatal(err)
-					}
-					body, _ := io.ReadAll(resp.Body)
-					resp.Body.Close()
-					client.CloseIdleConnections()
-					if resp.StatusCode != http.StatusOK || string(body) != "OK\n" {
-						t.Fatalf("HTTPS response %d %q", resp.StatusCode, body)
-					}
 				}
 				bad := srv.join
 				bad.Key = randomBytes(32)
@@ -769,7 +756,7 @@ func TestProxyForwarderReportsBackendFailureAndRecovers(t *testing.T) {
 	}
 }
 
-func TestWSSDataCarrierStaysConnectedWhileIdle(t *testing.T) {
+func TestLegacyConfigDataCarrierStaysConnectedWhileIdle(t *testing.T) {
 	for _, mode := range []string{"tcp", "tcpmux"} {
 		t.Run(mode, func(t *testing.T) {
 			port := freePort(t)

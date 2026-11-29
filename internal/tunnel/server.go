@@ -8,13 +8,12 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
-	"net/http"
+
 	"net/netip"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/coder/websocket"
 	"github.com/hashicorp/yamux"
 )
 
@@ -216,47 +215,6 @@ func (s *server) stop() {
 }
 
 func (s *server) serveCarrier() {
-	if s.cfg.Carrier.Type == "wss" {
-		cfg := s.tls.Clone()
-		cfg.NextProtos = []string{"http/1.1"}
-		h := &http.Server{
-			ReadHeaderTimeout: s.cfg.Handshake, ReadTimeout: s.cfg.Handshake, WriteTimeout: s.cfg.Handshake, IdleTimeout: s.cfg.Handshake,
-			MaxHeaderBytes: 8192,
-			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.EscapedPath() != s.cfg.Carrier.Path || r.URL.RawQuery != "" || r.Header.Get("Upgrade") == "" {
-					w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-					if r.Header.Get("Upgrade") != "" {
-						http.NotFound(w, r)
-						return
-					}
-					fmt.Fprintln(w, "OK")
-					return
-				}
-				if !s.takeHandshake() {
-					http.Error(w, "busy", http.StatusServiceUnavailable)
-					return
-				}
-				ws, err := websocket.Accept(w, r, nil)
-				if err != nil {
-					<-s.handshake
-					return
-				}
-				// Serve can return while an upgraded handler is active. Register it before
-				// returning from this handler through the HTTP lifecycle gate below.
-				s.handle(websocketConn(ws, func() {}))
-			}),
-		}
-		gate := &handlerGate{handler: h.Handler}
-		h.Handler = gate
-		stop := context.AfterFunc(s.ctx, func() { h.Close() })
-		defer stop()
-		err := h.Serve(tls.NewListener(s.carrier, cfg))
-		gate.close()
-		if s.ctx.Err() == nil && err != nil {
-			slog.Error("HTTPS listener stopped", "error", err)
-		}
-		return
-	}
 	for {
 		raw, err := s.carrier.Accept()
 		if err != nil {
@@ -270,31 +228,6 @@ func (s *server) serveCarrier() {
 	}
 }
 
-// Prevent newly dispatched HTTP handlers from racing shutdown's wait.
-type handlerGate struct {
-	mu      sync.Mutex
-	closed  bool
-	wg      sync.WaitGroup
-	handler http.Handler
-}
-
-func (g *handlerGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	g.mu.Lock()
-	if g.closed {
-		g.mu.Unlock()
-		return
-	}
-	g.wg.Add(1)
-	g.mu.Unlock()
-	defer g.wg.Done()
-	g.handler.ServeHTTP(w, r)
-}
-func (g *handlerGate) close() {
-	g.mu.Lock()
-	g.closed = true
-	g.mu.Unlock()
-	g.wg.Wait()
-}
 func (s *server) takeHandshake() bool {
 	select {
 	case s.handshake <- struct{}{}:
@@ -442,9 +375,7 @@ func (s *server) control(c net.Conn, manage, reports bool) {
 			return
 		}
 	}
-	if c, ok := data.(*closingConn); ok && c.ping != nil {
-		s.launch(func() { c.keepalive(ctx, s.cfg.Keepalive, s.cfg.Name) })
-	}
+
 	session.udp = newUDPServer(s, session, wire)
 	s.launch(session.udp.run)
 	session.online.Store(true)

@@ -9,7 +9,7 @@ import (
 )
 
 func TestLinkOnlyContainsOverrides(t *testing.T) {
-	j := Join{V: 2, Name: "office", Endpoint: defaultEndpoint, Transport: defaultTransport, Carrier: defaultCarrier, Path: defaultPath, Key: make([]byte, 32), Pin: make([]byte, 32)}
+	j := Join{V: 2, Name: "office", Endpoint: defaultEndpoint, Transport: defaultTransport, Carrier: defaultCarrier, Key: make([]byte, 32), Pin: make([]byte, 32)}
 	for _, override := range []bool{false, true} {
 		if override {
 			j.Endpoint = "example.test:9443"
@@ -26,7 +26,7 @@ func TestLinkOnlyContainsOverrides(t *testing.T) {
 		if err := json.Unmarshal(data, &fields); err != nil {
 			t.Fatal(err)
 		}
-		for _, key := range []string{"endpoint", "transport", "carrier"} {
+		for _, key := range []string{"endpoint", "transport"} {
 			if _, ok := fields[key]; ok != override {
 				t.Errorf("%s included=%v, overrides=%v", key, ok, override)
 			}

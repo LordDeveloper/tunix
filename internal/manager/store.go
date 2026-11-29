@@ -184,8 +184,7 @@ func (s Store) CreateWithOptions(name, transport, requestedPort, advertisedHost 
 listen: %q
 %stransport: %s
 carrier:
-  type: wss
-  path: "/tunix"
+  type: tls
   certificate: auto
 forwarders: []
 `, net.JoinHostPort(bindHost, listen), advertise, transport)

@@ -6,7 +6,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
-	"net/url"
+
 	"os"
 	"regexp"
 	"strconv"
@@ -72,8 +72,8 @@ func parseConfig(r io.Reader) (Settings, error) {
 	if err := d.Decode(&extra); err != io.EOF {
 		return c, errors.New("expected one YAML document")
 	}
-	if c.Carrier.Type == "wss" && c.Carrier.Path == "" {
-		c.Carrier.Path = "/tunix"
+	if c.Carrier.Type == "wss" {
+		c.Carrier.Type, c.Carrier.Path = "tls", ""
 	}
 	err := c.validate()
 	return c, err
@@ -245,14 +245,10 @@ func (c *Settings) validate() error {
 	switch c.Carrier.Type {
 	case "tls":
 		if c.Carrier.Path != "" {
-			return errors.New("carrier.path is only valid for wss")
-		}
-	case "wss":
-		if !validPath(c.Carrier.Path) {
-			return errors.New("invalid carrier.path")
+			return errors.New("carrier.path is unsupported for direct TLS")
 		}
 	default:
-		return errors.New("carrier.type must be tls or wss")
+		return errors.New("carrier.type must be tls")
 	}
 	switch c.Carrier.Certificate {
 	case "auto":
@@ -327,20 +323,4 @@ func (c *Settings) validate() error {
 	}
 
 	return nil
-}
-
-func validPath(s string) bool {
-	if !pathPattern.MatchString(s) || strings.Contains(s, "//") {
-		return false
-	}
-	for _, part := range strings.Split(s, "/") {
-		if part == "." || part == ".." {
-			return false
-		}
-	}
-	return true
-}
-
-func wssURL(endpoint, path string) string {
-	return (&url.URL{Scheme: "wss", Host: endpoint, Path: path}).String()
 }

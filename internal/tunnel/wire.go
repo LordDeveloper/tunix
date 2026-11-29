@@ -6,18 +6,16 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
-	"fmt"
+
 	"io"
 	"log/slog"
 	"net"
-	"net/http"
-	"net/http/httptrace"
+
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
 
-	"github.com/coder/websocket"
 	"github.com/hashicorp/yamux"
 )
 
@@ -100,52 +98,31 @@ func writeAll(w io.Writer, b []byte) error {
 }
 
 type carrierDialer struct {
-	join  Join
-	tls   *tls.Config
-	https *http.Client
+	join Join
+	tls  *tls.Config
 }
 
 func newCarrierDialer(j Join) *carrierDialer {
 	config := j.tlsConfig()
 	config.ClientSessionCache = tls.NewLRUClientSessionCache(1)
 	d := &carrierDialer{join: j, tls: config}
-	if j.Carrier == "wss" {
-		d.https = &http.Client{
-			Transport:     &http.Transport{Proxy: http.ProxyFromEnvironment, TLSClientConfig: config, DisableKeepAlives: true},
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		}
-	}
 	return d
 }
 
 func (d *carrierDialer) open(ctx context.Context) (net.Conn, error) {
 	j := d.join
-	if j.Carrier == "tls" {
-		c, err := dialTLS(ctx, j.Endpoint, d.tls)
-		if err != nil {
-			return nil, err
-		}
-		return &closingConn{Conn: c, beforeClose: traceTCP(c, j.Transport, j.Carrier, "client")}, nil
-	}
-	var trace func()
-	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
-		trace = traceTCP(info.Conn, j.Transport, j.Carrier, "client")
-	}})
-	ws, res, err := websocket.Dial(ctx, wssURL(j.Endpoint, j.Path), &websocket.DialOptions{HTTPClient: d.https})
+
+	c, err := dialTLS(ctx, j.Endpoint, d.tls)
 	if err != nil {
-		if res != nil {
-			return nil, fmt.Errorf("WebSocket upgrade returned HTTP %d", res.StatusCode)
-		}
-		if errors.Is(err, http.ErrSchemeMismatch) {
-			return nil, fmt.Errorf("WSS endpoint %s answered with plain HTTP; check the server address, port, and carrier in the join link", j.Endpoint)
-		}
-		return nil, fmt.Errorf("WebSocket dial: %w", err)
+		return nil, err
 	}
-	return websocketConn(ws, trace), nil
+	return &closingConn{Conn: c, beforeClose: traceTCP(c, j.Transport, j.Carrier, "client")}, nil
 }
 
 func muxConfig(l Limits) *yamux.Config {
 	c := yamux.DefaultConfig()
+	// Provide enough stream credit for high-bandwidth, long-RTT links.
+	c.MaxStreamWindowSize = 8 << 20
 	c.EnableKeepAlive = false
 	c.ConnectionWriteTimeout = l.Write
 	c.StreamOpenTimeout = l.Pair

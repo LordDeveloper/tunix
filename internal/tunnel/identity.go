@@ -39,8 +39,7 @@ type Join struct {
 const (
 	defaultEndpoint  = "127.0.0.1:8443"
 	defaultTransport = "tcp"
-	defaultCarrier   = "wss"
-	defaultPath      = "/tunix"
+	defaultCarrier   = "tls"
 )
 
 func (j Join) link() string {
@@ -51,12 +50,7 @@ func (j Join) link() string {
 		if j.Transport == defaultTransport {
 			j.Transport = ""
 		}
-		if j.Carrier == defaultCarrier && j.Path == defaultPath {
-			j.Path = ""
-		}
-		if j.Carrier == defaultCarrier {
-			j.Carrier = ""
-		}
+
 	}
 	b, _ := json.Marshal(j)
 	if j.V == 1 {
@@ -92,15 +86,17 @@ func decodeJoin(link string) (Join, error) {
 			j.Transport = defaultTransport
 		}
 		if j.Carrier == "" {
-			j.Carrier = defaultCarrier
-		}
-		if j.Carrier == "wss" && j.Path == "" {
-			j.Path = defaultPath
+			// Older v2 links omitted the carrier even with a custom WSS path.
+			j.Carrier, j.Path = defaultCarrier, ""
 		}
 	}
+	if j.Carrier == "wss" {
+		j.Carrier, j.Path = "tls", ""
+	}
+
 	if len(j.Key) != 32 || (len(j.Pin) != 0 && len(j.Pin) != 32) || endpoint(j.Endpoint, false) != nil ||
 		(j.Transport != "tcp" && j.Transport != "tcpmux") ||
-		(j.Carrier != "tls" && j.Carrier != "wss") || (j.Carrier == "tls" && j.Path != "") || (j.Carrier == "wss" && !validPath(j.Path)) {
+		j.Carrier != "tls" || j.Path != "" {
 		return Join{}, invalid
 	}
 	return j, nil

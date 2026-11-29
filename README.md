@@ -84,7 +84,9 @@ Named tunnels use persistent units in `/etc/systemd/system` on systemd 240 or ne
 
 Creating a tunnel prints its join link. Retrieve it later with **Get join link** in the server menu or with `tunix link NAME`. Use **TLS Certificates** to show, generate, or rotate the pinned certificate. If the generated link uses a loopback address, use `tunix link NAME HOST:PORT` to generate one for the remote client. In public-certificate mode, put the PEM files under `certificates/` and reference them relative to `server.yaml`, for example `certificates/fullchain.pem` and `certificates/privkey.pem`.
 
-The join link is `tunix://` followed by standard Base64 of a JSON object. It contains the format version, authentication data, and the name for a managed tunnel. Endpoint, transport, carrier and path are included when they differ from the default template. The client applies missing fields as `127.0.0.1:8443`, `tcp`, `wss`, and `/tunix` for WSS. Direct TLS uses no path.
+The join link is `tunix://` followed by standard Base64 of a JSON object. It contains the format version, authentication data, and the name for a managed tunnel.
+
+Upgrade both peers together. Legacy WSS configuration and links use direct TLS after upgrading. Deployments behind an HTTP reverse proxy require a direct TCP endpoint or TCP passthrough.
 
 ### Generate a TLS certificate
 
@@ -102,7 +104,7 @@ This creates the pinned TLS identity if missing, then prints its SHA-256 fingerp
 - `internal/tunnel` contains the forwarding protocol and transports.
 - `internal/release` handles checksum-verified updates.
 
-### Dedicated TCP connections over WSS
+### Dedicated TCP connections over direct TLS
 
 Replace `tunnel.example.com` with the public hostname or IP. The example uses an automatically generated certificate pinned by the join link.
 
@@ -112,8 +114,7 @@ advertise: "tunnel.example.com:443"
 transport: tcp
 
 carrier:
-  type: wss
-  path: "/tunix"
+  type: tls
   certificate: auto
 
 forwarders:
@@ -165,8 +166,7 @@ For TCP rules, `pp` means PROXY protocol. `pp=1` places one PROXY v2 header befo
 | `listen` | Required | Local carrier host and port. Wildcards are allowed. |
 | `advertise` | Derived from `listen` | Optional client-reachable host and port. Wildcard binds fall back to loopback in generated links. Use an explicit endpoint for NAT, proxies, or remote clients when needed. |
 | `transport` | Required | `tcp` or `tcpmux`. |
-| `carrier.type` | Required | `tls` or `wss`, both using TLS 1.3. |
-| `carrier.path` | `/tunix` for WSS | Exact WebSocket upgrade path. Leave absent for TLS. |
+| `carrier.type` | Required | Direct TLS 1.3 (`tls`). |
 | `carrier.certificate` | `auto` | `auto` pins the generated certificate. `public` uses system trust on the client. |
 | `carrier.cert_file` | Required for `public` | PEM leaf certificate and any required intermediate certificates. |
 | `carrier.key_file` | Required for `public` | PEM private key. |
@@ -182,48 +182,6 @@ For TCP rules, `pp` means PROXY protocol. `pp=1` places one PROXY v2 header befo
 
 Durations use Go units such as `250ms`, `15s`, and `1m`. Configuration rejects unknown keys and duplicate listeners. The carrier listener must bind before the join link is emitted. If a forwarding socket cannot bind, tunix logs the failed rule, serves the remaining rules and retries the failed socket with backoff. Once the socket becomes available, that rule starts forwarding without restarting the tunnel.
 
-### WSS on port 443 with a publicly trusted certificate
-
-Use the first server example with these carrier settings. Point the advertised hostname at the public endpoint and use a certificate with that name in its SANs.
-
-```yaml
-listen: "0.0.0.0:443"
-advertise: "tunnel.example.com:443"
-transport: tcp
-carrier:
-  type: wss
-  path: "/tunix"
-  certificate: public
-  cert_file: "/etc/letsencrypt/live/tunnel.example.com/fullchain.pem"
-  key_file: "/etc/letsencrypt/live/tunnel.example.com/privkey.pem"
-forwarders:
-  - "tcp://15400=15041?pp=1"
-  - "udp://10295"
-  - "udp://1010=1011"
-  - "tcp://500"
-```
-
-Ordinary HTTPS requests receive a small `200 OK` text response. WSS carries binary WebSocket traffic over HTTPS and can be useful on routes where ordinary HTTPS is reachable and custom TLS protocols are unreliable. Reachability through restrictive networks, including the GFW, varies.
-
-For a TLS-terminating reverse proxy, keep `advertise` at the public address, set tunix's `listen` to an origin port such as `0.0.0.0:8443`, and protect that origin carrier port with a firewall. Forward the HTTPS traffic and preserve the HTTP/1.1 WebSocket upgrade on the exact path. Forwarded application ports continue to terminate at tunix. For example, inside an nginx HTTPS server configured with the public certificate:
-
-```nginx
-location = /tunix {
-    proxy_pass https://127.0.0.1:8443;
-    proxy_http_version 1.1;
-    proxy_set_header Upgrade $http_upgrade;
-    proxy_set_header Connection "upgrade";
-    proxy_ssl_server_name on;
-    proxy_ssl_name tunnel.example.com;
-    proxy_ssl_verify on;
-    proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
-    proxy_read_timeout 1h;
-    proxy_send_timeout 1h;
-}
-```
-
-This example assumes tunix also serves a certificate trusted by nginx for `tunnel.example.com`. Choose proxy idle timeouts for the longest expected idle data connection. The join client's hostname and certificate checks apply to the certificate presented **by the public proxy**. With `auto`, the public endpoint must present the exact pinned leaf, so use TLS passthrough if the proxy cannot serve that identity. For direct TLS, use `carrier.type: tls` and omit the path. An HTTP reverse proxy cannot forward the direct TLS protocol as an HTTP route.
-
 ### Identity and rotation
 
 Auto mode creates `certificates/identity.pem` next to the server configuration and verifies the exact leaf fingerprint and certificate validity period on the client. In public mode, the client verifies the certificate chain and advertised hostname with system trust. Tunix derives a per-tunnel join credential from the TLS private key, tunnel name and advertised endpoint.
@@ -233,7 +191,7 @@ Auto mode creates `certificates/identity.pem` next to the server configuration a
 
 ### Transport and diagnostics
 
-In `tcp` mode, each forwarded TCP flow gets its own authenticated reverse connection. A new handshake adds setup latency, and loss on one data connection doesn't block the others. In `tcpmux` mode, yamux opens a logical stream for each flow on a shared authenticated connection. This avoids per-flow TLS and WSS handshakes. TCP retransmissions on the shared carrier can delay multiple streams. Both modes use a separate control connection. UDP uses a separate data connection in `tcp` and a dedicated stream in `tcpmux`.
+In `tcp` mode, each forwarded TCP flow gets its own authenticated reverse connection. A new handshake adds setup latency, and loss on one data connection doesn't block the others. In `tcpmux` mode, yamux opens a logical stream for each flow on a shared authenticated connection. This avoids per-flow TLS handshakes. TCP retransmissions on the shared carrier can delay multiple streams. Both modes use a separate control connection. UDP uses a separate data connection in `tcp` and a dedicated stream in `tcpmux`.
 
 UDP reply routing uses the forwarder and the original sender address and port. The backend sees traffic from the client machine's local UDP socket. This application-level relay does not preserve the original source tuple for transparent IPsec or L2TP gateway operation. UDP can be delayed by TCP retransmissions, and capacity or expiry can drop datagrams. Payloads up to 65,507 bytes are supported. Tunix does not create TUN devices or route IP traffic. When no client is online, TCP is closed promptly and UDP is counted and discarded.
 
