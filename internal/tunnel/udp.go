@@ -147,7 +147,15 @@ func (u *udpServer) send(socket *publicUDP, port uint16, src netip.AddrPort, des
 			return
 		}
 		u.next++
-		a = &sourceAssociation{id: u.next, socket: socket, key: key}
+		id := u.next
+		if socket.capture != nil {
+			id = peerID(port, src)
+		} else if id>>48 != 0 {
+			u.mu.Unlock()
+			u.lane.stats.capacity.Add(1)
+			return
+		}
+		a = &sourceAssociation{id: id, socket: socket, key: key}
 		u.bySource[key], u.byID[a.id] = a, a
 		u.lane.stats.associations.Add(1)
 	}
@@ -205,6 +213,7 @@ type udpClient struct {
 	mu           sync.Mutex
 	associations map[uint64]*backendAssociation
 	workers      sync.WaitGroup
+	captures     map[uint16]*packetCapture
 	jobs         []chan datagram
 }
 
@@ -246,7 +255,7 @@ func (u *udpClient) receive(p datagram) {
 
 func (u *udpClient) deliver(ctx context.Context, p datagram) {
 	rule, ok := u.rules[p.port]
-	if !ok || p.id == 0 {
+	if !ok || p.id == 0 || (!rule.Transparent && p.id>>48 != 0) {
 		u.lane.stats.unavailable.Add(1)
 		return
 	}
@@ -258,6 +267,30 @@ func (u *udpClient) deliver(ctx context.Context, p datagram) {
 		return
 	}
 	u.mu.Unlock()
+	if cap := u.captures[p.port]; cap != nil {
+		peer := idPeer(p.id)
+		if uint16(p.id>>48) != p.port || !peer.Addr().IsGlobalUnicast() || peer.Port() == 0 || peer.Addr() == cap.local.Addr() {
+			u.lane.stats.unavailable.Add(1)
+			return
+		}
+		u.mu.Lock()
+		if a == nil {
+			if len(u.associations) >= u.client.limits.MaxUDP {
+				u.mu.Unlock()
+				u.lane.stats.capacity.Add(1)
+				return
+			}
+			a = &backendAssociation{port: p.port}
+			u.associations[p.id] = a
+			u.lane.stats.associations.Add(1)
+		}
+		a.last.Store(time.Now().UnixNano())
+		u.mu.Unlock()
+		if err := cap.send(peer, cap.local, p.body); err != nil {
+			u.lane.stats.unavailable.Add(1)
+		}
+		return
+	}
 	if a == nil {
 		start := time.Now()
 		d := net.Dialer{Timeout: u.client.limits.Dial}
@@ -272,7 +305,9 @@ func (u *udpClient) deliver(ctx context.Context, p datagram) {
 		u.mu.Lock()
 		if len(u.associations) >= u.client.limits.MaxUDP {
 			u.mu.Unlock()
-			a.socket.Close()
+			if a.socket != nil {
+				a.socket.Close()
+			}
 			u.lane.stats.capacity.Add(1)
 			return
 		}
@@ -321,7 +356,9 @@ func (u *udpClient) remove(id uint64, a *backendAssociation) {
 	if u.associations[id] == a {
 		delete(u.associations, id)
 		u.lane.stats.associations.Add(-1)
-		a.socket.Close()
+		if a.socket != nil {
+			a.socket.Close()
+		}
 	}
 }
 func (u *udpClient) sweep() {
@@ -332,7 +369,9 @@ func (u *udpClient) sweep() {
 			delete(u.associations, id)
 			u.lane.stats.associations.Add(-1)
 			u.lane.stats.udpTimeout.Add(1)
-			a.socket.Close()
+			if a.socket != nil {
+				a.socket.Close()
+			}
 		}
 	}
 }
@@ -360,8 +399,51 @@ func (u *udpClient) run() {
 	jobs.Wait()
 	u.mu.Lock()
 	for _, a := range u.associations {
-		a.socket.Close()
+		if a.socket != nil {
+			a.socket.Close()
+		}
 	}
 	u.mu.Unlock()
 	u.workers.Wait()
+}
+
+func peerID(rule uint16, peer netip.AddrPort) uint64 {
+	ip := peer.Addr().As4()
+	return uint64(rule)<<48 | uint64(binary.BigEndian.Uint32(ip[:]))<<16 | uint64(peer.Port())
+}
+func idPeer(id uint64) netip.AddrPort {
+	var ip [4]byte
+	binary.BigEndian.PutUint32(ip[:], uint32(id>>16))
+	return netip.AddrPortFrom(netip.AddrFrom4(ip), uint16(id))
+}
+func (u *udpClient) openCaptures() error {
+	u.captures = make(map[uint16]*packetCapture)
+	for port, rule := range u.rules {
+		if !rule.Transparent {
+			continue
+		}
+		local, err := netip.ParseAddrPort(rule.Target)
+		if err != nil {
+			return err
+		}
+		cap, err := captureUDP(local, true, func(peer netip.AddrPort, data []byte) bool {
+			id := peerID(port, peer)
+			u.mu.Lock()
+			a := u.associations[id]
+			if a != nil {
+				a.last.Store(time.Now().UnixNano())
+			}
+			u.mu.Unlock()
+			if a == nil {
+				return false
+			}
+			u.lane.send(port, id, data)
+			return true
+		})
+		if err != nil {
+			return err
+		}
+		u.captures[port] = cap
+	}
+	return nil
 }

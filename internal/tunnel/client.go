@@ -3,6 +3,7 @@ package tunnel
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"math/rand/v2"
@@ -138,7 +139,7 @@ func clientSessionReady(parent context.Context, j Join, stats *diagnostics, rest
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	dialer := newCarrierDialer(j)
-	c, ack, err := dialer.connect(ctx, 10*time.Second, Packet{Kind: "control", Manage: true, ForwarderReports: true})
+	c, ack, err := dialer.connect(ctx, 10*time.Second, Packet{Kind: "control", Manage: true, ForwarderReports: true, TransparentUDP: true})
 	if err != nil {
 		return false, err
 	}
@@ -195,6 +196,15 @@ func clientSessionReady(parent context.Context, j Join, stats *diagnostics, rest
 		}
 	}
 	udp := newUDPClient(st, wire, rules)
+	defer func() {
+		cancel()
+		for _, cap := range udp.captures {
+			cap.close()
+		}
+	}()
+	if err := udp.openCaptures(); err != nil {
+		return false, fmt.Errorf("transparent UDP setup: %w", err)
+	}
 	st.workers.Go(udp.run)
 	p, err := receivePacket(c)
 	if err != nil {

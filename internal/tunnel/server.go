@@ -103,6 +103,26 @@ func bindForwarder(r Rule) (forwarder, error) {
 		f.tcp, err = net.Listen(network, addr)
 		return f, err
 	}
+	if r.Transparent {
+		socket := &publicUDP{packets: make(chan capturedUDP, udpQueue)}
+		local, err := netip.ParseAddrPort(addr)
+		if err != nil {
+			return f, err
+		}
+		capture, err := captureUDP(local, false, func(peer netip.AddrPort, data []byte) bool {
+			select {
+			case socket.packets <- capturedUDP{peer, append([]byte(nil), data...)}:
+			default:
+			}
+			return true
+		})
+		if err != nil {
+			return f, err
+		}
+		socket.capture = capture
+		f.udp = socket
+		return f, nil
+	}
 	endpoint, err := net.ResolveUDPAddr(network, addr)
 	if err != nil {
 		return f, err
@@ -299,6 +319,14 @@ func (s *server) handle(c net.Conn) {
 	switch p.Kind {
 	case "control":
 		release()
+		if !p.TransparentUDP {
+			for _, r := range s.cfg.Rules {
+				if r.Transparent {
+					slog.Warn("transparent UDP requires updated client")
+					return
+				}
+			}
+		}
 		s.control(c, p.Manage, p.ForwarderReports)
 	case "data":
 		s.mu.Lock()

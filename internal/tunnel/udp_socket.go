@@ -8,7 +8,13 @@ import (
 	"golang.org/x/net/ipv6"
 )
 
+type capturedUDP struct {
+	peer netip.AddrPort
+	body []byte
+}
 type publicUDP struct {
+	capture *packetCapture
+	packets chan capturedUDP
 	*net.UDPConn
 	v4 *ipv4.PacketConn
 	v6 *ipv6.PacketConn
@@ -34,6 +40,14 @@ func newPublicUDP(conn *net.UDPConn, network string, wildcard bool) (*publicUDP,
 
 func (p *publicUDP) read(b []byte) (int, netip.AddrPort, udpDestination, error) {
 	var dest udpDestination
+	if p.capture != nil {
+		select {
+		case packet := <-p.packets:
+			return copy(b, packet.body), packet.peer, udpDestination{ip: p.capture.local.Addr()}, nil
+		case <-p.capture.done:
+			return 0, netip.AddrPort{}, dest, net.ErrClosed
+		}
+	}
 	switch {
 	case p.v4 != nil:
 		n, cm, peer, err := p.v4.ReadFrom(b)
@@ -63,6 +77,9 @@ func (p *publicUDP) read(b []byte) (int, netip.AddrPort, udpDestination, error) 
 }
 
 func (p *publicUDP) reply(b []byte, peer netip.AddrPort, dest udpDestination) error {
+	if p.capture != nil {
+		return p.capture.send(p.capture.local, peer, b)
+	}
 	// Multicast or broadcast destinations cannot be used as a reply source.
 	if !dest.ip.IsValid() || dest.ip.IsMulticast() || dest.ip == netip.AddrFrom4([4]byte{255, 255, 255, 255}) {
 		_, err := p.WriteToUDPAddrPort(b, peer)
@@ -82,4 +99,12 @@ func (p *publicUDP) reply(b []byte, peer netip.AddrPort, dest udpDestination) er
 	}
 	_, err := p.WriteToUDPAddrPort(b, peer)
 	return err
+}
+
+func (p *publicUDP) Close() error {
+	if p.capture != nil {
+		p.capture.close()
+		return nil
+	}
+	return p.UDPConn.Close()
 }

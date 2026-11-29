@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+set -euo pipefail
+bin=$(realpath "$1")
+dir=$(mktemp -d)
+cd "$dir"
+cleanup() {
+ for ns in ta tb tu; do
+   ip netns pids "$ns" 2>/dev/null | xargs -r kill || true
+ done
+ for ns in ta tb tu; do ip netns del "$ns" || true; done
+ rm -rf "$dir"
+}
+trap cleanup EXIT
+for ns in ta tb tu; do ip netns add "$ns"; ip -n "$ns" link set lo up; done
+link() {
+ ip -n "$1" link add "$2" type veth peer name "$4" netns "$3"
+ ip -n "$1" addr add "$5/24" dev "$2"
+ ip -n "$3" addr add "$6/24" dev "$4"
+ ip -n "$1" link set "$2" up
+ ip -n "$3" link set "$4" up
+}
+link ta public tu user 192.0.2.1 192.0.2.2
+link ta carrier tb backend 198.51.100.1 198.51.100.2
+ip -n tb route add default via 198.51.100.1
+cat > server.yaml <<'YAML'
+listen: 198.51.100.1:8443
+advertise: 198.51.100.1:8443
+transport: tcpmux
+carrier:
+  type: tls
+forwarders:
+  - udp://192.0.2.1:500=198.51.100.2:500?transparent=1
+  - udp://192.0.2.1:4500=198.51.100.2:4500?transparent=1
+YAML
+ip netns exec ta "$bin" run -c "$dir/server.yaml" > join.link 2>server.log &
+for i in {1..80}; do test -s join.link && break; sleep .1; done
+ip netns exec tb "$bin" join "$(head -1 join.link)" >client.out 2>client.log &
+for i in {1..80}; do grep -q 'tunnel connected' client.log && break; sleep .1; done
+cat > echo.py <<'PY'
+import socket,selectors
+sel=selectors.DefaultSelector()
+for port in [500,4500]:
+ s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
+ s.bind(('198.51.100.2',port))
+ sel.register(s,selectors.EVENT_READ)
+open("backend.ready","w").close()
+for _ in range(4):
+ key,_=sel.select(10)[0]
+ data,peer=key.fileobj.recvfrom(65535)
+ key.fileobj.sendto(f"{peer[0]}:{peer[1]} ".encode()+data,peer)
+PY
+ip netns exec tb python3 echo.py &
+for i in {1..40}; do test -f backend.ready && break; sleep .1; done
+if ! ip netns exec tu python3 - <<'PY'
+import socket
+sockets=[]
+for src in [10001,10002]:
+ s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
+ s.settimeout(4)
+ s.bind(('192.0.2.2',src))
+ sockets.append(s)
+for port in [500,4500]:
+ for s in sockets: s.sendto(b'hello',('192.0.2.1',port))
+ for s in sockets:
+  data,peer=s.recvfrom(65535)
+  assert peer==('192.0.2.1',port) and data==f'192.0.2.2:{s.getsockname()[1]} hello'.encode()
+PY
+then cat server.log client.log; exit 1; fi

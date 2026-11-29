@@ -43,12 +43,13 @@ type Settings struct {
 }
 
 type Rule struct {
-	Network string
-	Port    string
-	Target  string
-	Proxy   bool
-	BindIP  string `json:"BindIP,omitempty"`
-	UDPID   uint16 `json:"UDPID,omitempty"`
+	Network     string
+	Port        string
+	Target      string
+	Transparent bool `json:"Transparent,omitempty"`
+	Proxy       bool
+	BindIP      string `json:"BindIP,omitempty"`
+	UDPID       uint16 `json:"UDPID,omitempty"`
 }
 
 func loadConfig(path string) (Settings, error) {
@@ -138,7 +139,9 @@ func parseRule(s string) (Rule, error) {
 	}
 	r.Network = network
 	mapping, query, hasQuery := strings.Cut(body, "?")
-	if hasQuery {
+	if hasQuery && network == "udp" && query == "transparent=1" {
+		r.Transparent = true
+	} else if hasQuery {
 		if network != "tcp" {
 			return r, errors.New("pp is supported only on TCP")
 		}
@@ -168,6 +171,12 @@ func parseRule(s string) (Rule, error) {
 	r.Target = net.JoinHostPort(host, p)
 	if err := endpoint(r.Target, true); err != nil {
 		return r, fmt.Errorf("destination: %w", err)
+	}
+	if r.Transparent {
+		target, err := netip.ParseAddrPort(r.Target)
+		if err != nil || !ip.Is4() || !ip.IsGlobalUnicast() || !target.Addr().Is4() || !target.Addr().IsGlobalUnicast() {
+			return r, errors.New("transparent UDP requires explicit unicast IPv4 addresses on both sides")
+		}
 	}
 	return r, nil
 }

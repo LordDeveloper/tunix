@@ -21,6 +21,8 @@ jobs:
       - run: go test -race ./...
       - run: go vet ./...
       - run: sh .github/scripts/build-linux.sh "build-${GITHUB_SHA}"
+      - name: Test transparent UDP across three Linux network namespaces
+        run: sudo bash .github/scripts/transparent-udp.sh dist/tunix-linux-amd64
       - name: Smoke-test managed services
         run: |
           if [[ ! -d /run/systemd/system ]]; then
