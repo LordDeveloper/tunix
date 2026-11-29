@@ -469,6 +469,15 @@ func (s *server) control(c net.Conn, manage, reports bool) {
 		case <-tick.C:
 			p = Packet{Kind: "ping"}
 		case p = <-session.control:
+			if p.Kind == "flow" {
+				session.mu.Lock()
+				pending := session.pending[p.ID]
+				valid := pending != nil && time.Now().Before(pending.until)
+				session.mu.Unlock()
+				if !valid {
+					continue
+				}
+			}
 		case <-session.forwarderChanged:
 			if !s.reportForwarders(reported, send) {
 				return
@@ -599,16 +608,18 @@ func (s *server) forwardTCP(session *serverSession, r Rule, local net.Conn) {
 		session.pending[id] = p
 		session.mu.Unlock()
 		defer func() { session.mu.Lock(); delete(session.pending, id); session.mu.Unlock() }()
+		timer := time.NewTimer(time.Until(until))
+		defer timer.Stop()
 		select {
 		case session.control <- Packet{Kind: "flow", ID: id, Rule: r}:
 			queueHigh(&s.stats.controlHigh, len(session.control))
-		default:
+		case <-session.ctx.Done():
+			return
+		case <-timer.C:
 			s.stats.droppedTCP.Add(1)
-			warn("control_queue_full", nil)
+			warn("control_queue_timeout", fmt.Errorf("control queue capacity %d; pairing deadline %s expired", cap(session.control), s.cfg.Pair))
 			return
 		}
-		timer := time.NewTimer(time.Until(until))
-		defer timer.Stop()
 		select {
 		case <-p.ready:
 		case <-session.ctx.Done():

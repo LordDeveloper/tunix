@@ -810,3 +810,27 @@ func TestHalfClosedFlowReleasesCapacity(t *testing.T) {
 		})
 	}
 }
+
+func TestTCPFlowWaitsForControlQueue(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	session := &serverSession{ctx: ctx, control: make(chan Packet, 1), pending: make(map[string]*pending)}
+	session.control <- Packet{Kind: "occupied"}
+	srv := server{cfg: Settings{Transport: "tcp", Pair: 2 * time.Second}}
+	local, peer := net.Pipe()
+	defer peer.Close()
+	finished := make(chan struct{})
+	go func() { defer close(finished); srv.forwardTCP(session, Rule{}, local) }()
+	eventually(t, func() bool { session.mu.Lock(); defer session.mu.Unlock(); return len(session.pending) == 1 })
+	<-session.control
+	select {
+	case flow := <-session.control:
+		srv.rejectPair(session, flow.ID, "backend_rejected")
+	case <-time.After(time.Second):
+		t.Fatal("queued flow did not resume")
+	}
+	<-finished
+	if srv.stats.droppedTCP.Load() != 0 {
+		t.Fatal("flow dropped during brief saturation")
+	}
+}
