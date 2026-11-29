@@ -206,6 +206,7 @@ func clientSessionReady(parent context.Context, j Join, stats *diagnostics, rest
 	if err := ready(); err != nil {
 		return false, err
 	}
+	waiting := make(chan struct{}, min(l.MaxFlows, 128))
 	var control *restartControl
 	if ack.Manage {
 		var detach func()
@@ -285,7 +286,29 @@ func clientSessionReady(parent context.Context, j Join, stats *diagnostics, rest
 			case st.slots <- struct{}{}:
 				st.workers.Go(func() { defer func() { <-st.slots }(); st.flow(p, nil) })
 			default:
-				// The server's pairing deadline bounds the rejected flow.
+				// The server can release its slot just before this side finishes
+				// cleanup. Keep reading control messages while a bounded set waits.
+				select {
+				case waiting <- struct{}{}:
+					st.workers.Go(func() {
+						timer := time.NewTimer(l.Pair)
+						defer timer.Stop()
+						select {
+						case st.slots <- struct{}{}:
+							<-waiting
+							defer func() { <-st.slots }()
+							st.flow(p, nil)
+						case <-ctx.Done():
+							<-waiting
+						case <-timer.C:
+							<-waiting
+						}
+					})
+				default:
+					if err := st.notify(Packet{Kind: "failed", ID: p.ID, FailureStage: "flow_capacity"}); err != nil {
+						return true, err
+					}
+				}
 			}
 		default:
 			return true, errors.New("unknown control message")

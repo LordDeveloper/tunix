@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"runtime"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -16,7 +17,6 @@ import (
 
 const udpHeader = 12 // Two-byte payload size, two-byte rule port, eight-byte association ID.
 const udpQueue = 256
-const udpWorkers = 4
 
 type datagram struct {
 	port uint16
@@ -205,14 +205,16 @@ type udpClient struct {
 	mu           sync.Mutex
 	associations map[uint64]*backendAssociation
 	workers      sync.WaitGroup
-	jobs         [udpWorkers]chan datagram
+	jobs         []chan datagram
 }
 
 func newUDPClient(s *clientState, wire net.Conn, rules map[uint16]Rule) *udpClient {
 	u := &udpClient{client: s, lane: newUDPLane(wire, s.stats, s.limits, s.join.Transport, "client_to_server"),
 		rules: rules, associations: make(map[uint64]*backendAssociation)}
+	workerCount := min(max(4, runtime.GOMAXPROCS(0)), 32)
+	u.jobs = make([]chan datagram, workerCount)
 	for i := range u.jobs {
-		u.jobs[i] = make(chan datagram, 64)
+		u.jobs[i] = make(chan datagram, udpQueue/workerCount)
 	}
 	return u
 }
@@ -228,7 +230,7 @@ func (u *udpClient) queued() int {
 func (u *udpClient) receive(p datagram) {
 	// Stable worker assignment preserves order for each association while other
 	// clients can proceed independently of a slow destination.
-	queue := u.jobs[p.id%udpWorkers]
+	queue := u.jobs[p.id%uint64(len(u.jobs))]
 	if len(queue) == cap(queue) {
 		u.lane.stats.capacity.Add(1)
 		return

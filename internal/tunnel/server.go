@@ -1,6 +1,7 @@
 package tunnel
 
 import (
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"crypto/tls"
@@ -461,6 +462,7 @@ func (s *server) control(c net.Conn, manage, reports bool) {
 	reported := make(map[Rule]bool)
 	tick := time.NewTicker(s.cfg.Keepalive)
 	defer tick.Stop()
+	var batch bytes.Buffer
 	for {
 		var p Packet
 		select {
@@ -469,15 +471,34 @@ func (s *server) control(c net.Conn, manage, reports bool) {
 		case <-tick.C:
 			p = Packet{Kind: "ping"}
 		case p = <-session.control:
-			if p.Kind == "flow" {
+			// Drain only requests already available. The client can start
+			// their independent dials from a single TLS write.
+			batch.Reset()
+			count := 1 + min(len(session.control), 31)
+			for n := 0; n < count; n++ {
+				if n > 0 {
+					p = <-session.control
+				}
 				session.mu.Lock()
 				pending := session.pending[p.ID]
 				valid := pending != nil && time.Now().Before(pending.until)
 				session.mu.Unlock()
-				if !valid {
-					continue
+				if valid {
+					if err := sendPacket(&batch, p); err != nil {
+						return
+					}
 				}
 			}
+			if batch.Len() > 0 {
+				writeMu.Lock()
+				c.SetWriteDeadline(time.Now().Add(s.cfg.Write))
+				err := writeAll(c, batch.Bytes())
+				writeMu.Unlock()
+				if err != nil {
+					return
+				}
+			}
+			continue
 		case <-session.forwarderChanged:
 			if !s.reportForwarders(reported, send) {
 				return

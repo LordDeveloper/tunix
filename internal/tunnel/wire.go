@@ -217,8 +217,13 @@ func relay(ctx context.Context, local *net.TCPConn, wire net.Conn, timeout, half
 		buf := buffers.Get().(*[]byte)
 		defer buffers.Put(buf)
 		b := *buf
+		payload := b[2:]
+		if transport == "tcpmux" {
+			// Keep each multiplexed write, including its header, within 32 KiB.
+			payload = b[2:chunk]
+		}
 		for {
-			n, err := local.Read(b[2:])
+			n, err := local.Read(payload)
 			if n > 0 {
 				progress()
 				outboundBytes += int64(n)
