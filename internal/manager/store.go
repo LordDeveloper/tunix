@@ -187,8 +187,22 @@ forwarders: []
 	if len(ipv4Subnet) > 0 && ipv4Subnet[0] != "" {
 		config += fmt.Sprintf("ipv4_subnet: %q\n", ipv4Subnet[0])
 	}
-	if transport == "gre" && len(ipv4Subnet) == 3 {
-		config += fmt.Sprintf("gre_local: %q\ngre_peer: %q\n", ipv4Subnet[1], ipv4Subnet[2])
+	if transport == "gre" {
+		var local, peer string
+		switch len(ipv4Subnet) {
+		case 2:
+			peer = ipv4Subnet[1]
+			var err error
+			local, err = tunnel.GRESourceIPv4(peer)
+			if err != nil {
+				return t, err
+			}
+		case 3:
+			local, peer = ipv4Subnet[1], ipv4Subnet[2]
+		default:
+			return t, errors.New("GRE requires a private subnet and a reachable peer IPv4")
+		}
+		config += fmt.Sprintf("gre_local: %q\ngre_peer: %q\n", local, peer)
 	}
 	if err := os.WriteFile(filepath.Join(stage, "server.yaml"), []byte(config), 0600); err != nil {
 		return t, err

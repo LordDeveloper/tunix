@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/netip"
 	"strconv"
 )
@@ -13,6 +14,20 @@ import (
 func greAddress(value string) bool {
 	a, err := netip.ParseAddr(value)
 	return err == nil && a.Is4() && a.IsGlobalUnicast()
+}
+
+// GRESourceIPv4 asks the kernel for the source address of the route to peer.
+// Connecting a UDP socket for route selection does not transmit a packet.
+func GRESourceIPv4(peer string) (string, error) {
+	if !greAddress(peer) {
+		return "", fmt.Errorf("invalid GRE peer IPv4 %q", peer)
+	}
+	conn, err := net.DialUDP("udp4", nil, &net.UDPAddr{IP: net.ParseIP(peer), Port: 9})
+	if err != nil {
+		return "", fmt.Errorf("select GRE source for %s: %w", peer, err)
+	}
+	defer conn.Close()
+	return conn.LocalAddr().(*net.UDPAddr).IP.String(), nil
 }
 
 func runGRE(ctx context.Context, local, peer, subnet string, client bool, ready func() error) error {

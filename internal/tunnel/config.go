@@ -241,6 +241,10 @@ func (c *Settings) validate() error {
 		if !greAddress(c.GRELocal) || !greAddress(c.GREPeer) || c.GRELocal == c.GREPeer || c.IPv4Subnet == "" || len(c.Forwarders) != 0 {
 			return errors.New("GRE requires distinct gre_local and gre_peer IPv4 addresses, ipv4_subnet and no port forwarders")
 		}
+		subnet, _ := netip.ParsePrefix(c.IPv4Subnet)
+		if subnet.Contains(netip.MustParseAddr(c.GRELocal)) || subnet.Contains(netip.MustParseAddr(c.GREPeer)) {
+			return errors.New("GRE outer endpoints must be outside the private tunnel subnet")
+		}
 		return nil
 	}
 	if err := endpoint(c.Listen, true); err != nil {

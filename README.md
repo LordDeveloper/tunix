@@ -89,10 +89,10 @@ The join link is `tunix://` followed by standard Base64 of a JSON object. It con
 ### GRE
 
 ```sh
-sudo tunix create office gre 10.77.0.0/30 LOCAL_IPV4 PEER_IPV4
+sudo tunix create office gre 10.77.0.0/30 PEER_IPV4
 ```
 
-Run this on the server with the actual outer IPv4 addresses, then join on the peer using the generated link. Linux creates a GRE interface on both sides. Allow IP protocol 47 between the endpoints. GRE carries routed IP traffic and uses the private subnet for the two tunnel addresses. GRE has no encryption or peer authentication. The TCP modes use plaintext with a shared-key challenge for connection admission. Use these transports only on trusted networks. Upgrade both peers and generate new TCP join links when migrating from TLS.
+Enter the peer’s reachable outer IPv4. Tunix selects the local outer IPv4 from the route to the peer. In the interactive menu, press Enter to accept the random private /30. Run the command on the server, then join on the peer using the generated link. Linux creates a GRE interface on both sides. Allow IP protocol 47 between the endpoints. GRE carries routed IP traffic and uses the private subnet for the two tunnel addresses. GRE has no encryption or peer authentication. The TCP modes use plaintext with a shared-key challenge for connection admission. Use these transports only on trusted networks. Upgrade both peers and generate new TCP join links when migrating from TLS.
 
 ### Source layout
 
